@@ -223,3 +223,5 @@ __marimo__/
 .streamlit/secrets.toml
 
 data/
+uablacklist-snapshot-clean.txt
+uablacklist-snapshot.txt
