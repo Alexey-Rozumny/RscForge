@@ -160,15 +160,24 @@ address-list и не удалил старые записи.
 
 ```rsc
 /ip service set api disabled=no
-# пользователь API должен иметь права на запуск скрипта (обычно read, write, test)
-/system script add name=rscforge-update source={
+# /tool fetch требует ftp, /import требует write.
+# Скрипт через API запускается с правами вызвавшего пользователя, поэтому
+# и у пользователя, и у скрипта должны быть ftp,read,write,test.
+/user group add name=rscforge policy=ftp,read,write,test
+/user add name=api group=rscforge password=CHANGE_ME address=192.168.88.10/32
+/system script add name=rscforge-update policy=ftp,read,write,test source={
     /tool fetch url="http://192.168.88.10:8080/export.rsc?token=CHANGE_ME" dst-path=rscforge.rsc
     /import file-name=rscforge.rsc
 }
 ```
 
-Настройте сервис `api` и отдельного пользователя с правами на запуск скрипта,
-затем заполните переменные окружения:
+В WinBox те же права ставятся галочками: `System → Users → Groups` и
+`System → Scripts → rscforge-update → Policy` (`ftp`, `read`, `write`, `test`).
+Флажок `Don't Require Permissions` можно оставить выключенным — скрипт
+запускается с правами API-пользователя. Если он включён, права всё равно
+должны быть выставлены в самом скрипте.
+
+Затем заполните переменные окружения:
 
 ```bash
 RSCFORGE_MIKROTIK_HOST=192.168.88.1
