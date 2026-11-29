@@ -6,7 +6,9 @@
   <title>RscForge</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/stats.css">
   <script src="/static/app.js" defer></script>
+  <script src="/static/stats.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -30,6 +32,7 @@
     <button class="tab active" data-tab="sources" type="button">Источники</button>
     <button class="tab" data-tab="entries" type="button">Записи</button>
     <button class="tab" data-tab="export" type="button">Экспорт</button>
+    <button class="tab" data-tab="stats" type="button">Статистика</button>
     <button class="tab" data-tab="settings" type="button">Настройки</button>
   </nav>
 
@@ -251,6 +254,85 @@
         </p>
         <pre id="export-preview" class="code">Загрузка…</pre>
       </div>
+    </section>
+
+    <section id="panel-stats" class="panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>Попадания в address-list</h2>
+          <div class="actions filters">
+            <select id="stats-hours" aria-label="Период">
+              <option value="1">1 час</option>
+              <option value="6">6 часов</option>
+              <option value="24" selected>24 часа</option>
+              <option value="72">3 дня</option>
+              <option value="168">7 дней</option>
+            </select>
+            <select id="stats-bucket" aria-label="Группировка">
+              <option value="hour" selected>По часам</option>
+              <option value="minute">По минутам</option>
+            </select>
+            <button id="stats-refresh" class="ghost" type="button">Обновить</button>
+          </div>
+        </div>
+        <div id="stats-status" class="muted small"></div>
+        <div id="stats-cards" class="stats-cards"></div>
+        <div id="stats-chart" class="stats-chart"></div>
+      </div>
+
+      <div class="grid cols-2">
+        <div class="card">
+          <h2>Устройства</h2>
+          <p class="muted small">
+            Имена берутся из DHCP-аренд MikroTik. Для неизвестных IP показывается адрес.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Устройство</th>
+                  <th>Попаданий</th>
+                  <th>Пакетов</th>
+                  <th>Трафик</th>
+                  <th>Топ метка</th>
+                </tr>
+              </thead>
+              <tbody id="stats-devices-body">
+                <tr><td colspan="5" class="empty">Загрузка…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Топ доменов и меток</h2>
+          <p class="muted small">
+            Домен или метка IP/CIDR сопоставляется с адресом из экспорта RscForge.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Домен / метка</th>
+                  <th>IP</th>
+                  <th>Попаданий</th>
+                  <th>Пакетов</th>
+                  <th>Трафик</th>
+                </tr>
+              </thead>
+              <tbody id="stats-lists-body">
+                <tr><td colspan="5" class="empty">Загрузка…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <p class="muted small">
+        Это не лог DNS-запросов: RscForge считает соединения и трафик к адресам из
+        ваших списков. Для работы дашборда включите NetFlow на роутере и укажите
+        сервер RscForge как коллектор.
+      </p>
     </section>
 
     <section id="panel-settings" class="panel">

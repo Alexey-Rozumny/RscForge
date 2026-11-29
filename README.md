@@ -74,7 +74,14 @@ uvicorn rscforge.main:app --host 0.0.0.0 --port 8000
 | `RSCFORGE_MIKROTIK_USERNAME` | `admin` | Пользователь API MikroTik |
 | `RSCFORGE_MIKROTIK_PASSWORD` | пусто | Пароль пользователя API |
 | `RSCFORGE_MIKROTIK_SCRIPT` | `rscforge-update` | Имя скрипта на роутере |
-| `RSCFORGE_MIKROTIK_TIMEOUT` | `10` | Таймаут подключения к API, сек |
+| `RSCFORGE_MIKROTIK_TIMEOUT` | `600` | Таймаут API, сек (ожидает завершения скрипта) |
+| `RSCFORGE_NETFLOW_ENABLED` | `true` | Включить коллектор NetFlow v5 |
+| `RSCFORGE_NETFLOW_HOST` | `0.0.0.0` | Адрес прослушивания UDP |
+| `RSCFORGE_NETFLOW_PORT` | `2055` | Порт коллектора NetFlow |
+| `RSCFORGE_NETFLOW_FLUSH_SECONDS` | `5` | Интервал записи накопленных flow-записей |
+| `RSCFORGE_NETFLOW_QUEUE_SIZE` | `10000` | Размер очереди datagram |
+| `RSCFORGE_DHCP_POLL_MINUTES` | `5` | Интервал опроса DHCP-аренд MikroTik |
+| `RSCFORGE_STATS_RETENTION_MINUTES` | `10080` | Хранение статистики, мин (7 дней) |
 
 ## Как пользоваться
 
@@ -232,6 +239,42 @@ add list="vpn-filter" address=10.0.0.0/8 comment="rscforge:LAN"
 Обновление идемпотентно: удаляются только записи с комментарием `rscforge:`,
 поэтому ручные записи в том же address-list не затрагиваются.
 
+## Статистика попаданий
+
+Вкладка «Статистика» показывает, к каким адресам из экспорта обращались
+устройства сети: устройства, количество попаданий, пакеты, трафик и топ доменов.
+Это **не лог DNS-запросов**, а соединения, которые RouterOS видит через NetFlow.
+
+RscForge слушает UDP-порт NetFlow v5 и сопоставляет `dst_ip` с картой адресов,
+которая сохраняется при каждом построении экспорта. Для доменов меткой становится
+домен, для IP/CIDR — комментарий записи или имя источника. Имена и MAC
+устройств берутся из DHCP-аренд через уже настроенный MikroTik API.
+
+На роутере:
+
+```rsc
+/ip traffic-flow set enabled=yes active-flow-timeout=1m \
+    interfaces=bridge-local,wireguard-vpn-home,vlan3,vlan4-iot,vlan20
+/ip traffic-flow target add dst-address=192.168.88.23 port=2055 version=5 \
+    src-address=192.168.88.1
+```
+
+Укажите только клиентские интерфейсы, не WAN — иначе трафик может считаться
+дважды. Если нужен только основной LAN, оставьте `interfaces=bridge-local`.
+
+Если RscForge работает в Docker, проброс порта уже добавлен в `docker-compose.yml`:
+
+```yaml
+ports:
+  - "2055:2055/udp"
+```
+
+После включения NetFlow нажмите «Обновить» на вкладке «Статистика»; первые
+записи появятся после истечения таймаута потока (в примере — до 1 минуты).
+В таблице «Устройства» остаются только локальные IP (из DHCP-аренд и приватных
+сетей); публичные адреса интернета попадают только в топ доменов/меток.
+Для устройств без DHCP-аренды в таблице будет показан IP-адрес.
+
 ## API
 
 | Метод | Путь | Назначение |
@@ -253,6 +296,10 @@ add list="vpn-filter" address=10.0.0.0/8 comment="rscforge:LAN"
 | `GET/PATCH` | `/api/settings` | Настройки экспорта |
 | `GET` | `/api/mikrotik` | Статус интеграции с MikroTik |
 | `POST` | `/api/mikrotik/run` | Запустить скрипт обновления на MikroTik |
+| `GET` | `/api/stats/summary` | Сводка по NetFlow, устройствам и DHCP |
+| `GET` | `/api/stats/devices` | Устройства и топ доменов по каждому |
+| `GET` | `/api/stats/lists` | Топ доменов и меток из карты адресов |
+| `GET` | `/api/stats/timeseries` | График попаданий по времени |
 
 ## Разработка
 
@@ -273,6 +320,7 @@ rscforge/
   htmlparse.py     # извлечение доменов из HTML-страниц
   resolver.py      # DNS-резолв доменов с кэшем
   mikrotik.py      # запуск скрипта обновления через API MikroTik
+  stats/           # NetFlow, DHCP-опрос и агрегаты статистики
   rsc.py           # генератор .rsc
   services.py      # загрузка и обновление источников
   scheduler.py     # периодическое обновление
@@ -292,6 +340,8 @@ tests/
 - Wildcard-домены не поддерживаются RouterOS address-list: для `*.example.com`
   можно разрешить только базовый домен, перечислить все поддомены невозможно.
 - Записи внешних источников синхронизируются с источником; ручные — нет.
+- NetFlow видит только трафик, обработанный CPU RouterOS; HW-offloaded/traffic
+  через switch chip в статистику не попадает.
 
 ## Безопасность
 

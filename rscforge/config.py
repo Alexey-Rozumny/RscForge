@@ -27,6 +27,13 @@ class AppSettings:
     mikrotik_password: str
     mikrotik_script: str
     mikrotik_timeout: float
+    netflow_enabled: bool
+    netflow_host: str
+    netflow_port: int
+    netflow_flush_seconds: float
+    netflow_queue_size: int
+    dhcp_poll_minutes: int
+    stats_retention_minutes: int
 
     @property
     def mikrotik_enabled(self) -> bool:
@@ -65,6 +72,18 @@ def load_settings() -> AppSettings:
         mikrotik_password=os.getenv("RSCFORGE_MIKROTIK_PASSWORD", ""),
         mikrotik_script=os.getenv("RSCFORGE_MIKROTIK_SCRIPT", "rscforge-update").strip(),
         mikrotik_timeout=float(os.getenv("RSCFORGE_MIKROTIK_TIMEOUT", "600")),
+        netflow_enabled=os.getenv("RSCFORGE_NETFLOW_ENABLED", "true").strip().lower()
+        in {"1", "true", "yes", "on"},
+        netflow_host=os.getenv("RSCFORGE_NETFLOW_HOST", "0.0.0.0").strip(),
+        netflow_port=int(os.getenv("RSCFORGE_NETFLOW_PORT", "2055")),
+        netflow_flush_seconds=float(os.getenv("RSCFORGE_NETFLOW_FLUSH_SECONDS", "5")),
+        netflow_queue_size=max(
+            100, int(os.getenv("RSCFORGE_NETFLOW_QUEUE_SIZE", "10000"))
+        ),
+        dhcp_poll_minutes=max(1, int(os.getenv("RSCFORGE_DHCP_POLL_MINUTES", "5"))),
+        stats_retention_minutes=max(
+            60, int(os.getenv("RSCFORGE_STATS_RETENTION_MINUTES", str(7 * 24 * 60)))
+        ),
     )
 
 

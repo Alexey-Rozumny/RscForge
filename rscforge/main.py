@@ -13,7 +13,11 @@ from .auth import auth_middleware
 from .db import init_db
 from .routers import entries, export, mikrotik, pages, sources
 from .routers import settings as settings_router
+from .routers import stats as stats_router
 from .scheduler import scheduler_loop
+from .stats import dhcp as stats_dhcp
+from .stats import netflow as stats_netflow
+from .stats.repository import init_stats_db
 
 logging.basicConfig(
     level=logging.INFO,
@@ -25,12 +29,20 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    init_stats_db()
     stop_event = asyncio.Event()
     scheduler_task = asyncio.create_task(
         scheduler_loop(stop_event), name="rscforge-scheduler"
     )
+    netflow_listener = stats_netflow.NetFlowListener()
+    await netflow_listener.start()
+    dhcp_task = asyncio.create_task(
+        stats_dhcp.dhcp_poller_loop(stop_event), name="rscforge-dhcp-poller"
+    )
     app.state.stop_event = stop_event
     app.state.scheduler_task = scheduler_task
+    app.state.netflow_listener = netflow_listener
+    app.state.dhcp_task = dhcp_task
     logger.info("RscForge %s started", __version__)
     try:
         yield
@@ -39,6 +51,10 @@ async def lifespan(app: FastAPI):
         scheduler_task.cancel()
         with suppress(asyncio.CancelledError):
             await scheduler_task
+        dhcp_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await dhcp_task
+        await netflow_listener.stop()
 
 
 app = FastAPI(title="RscForge", version=__version__, lifespan=lifespan)
@@ -50,6 +66,7 @@ app.include_router(entries.router)
 app.include_router(export.router)
 app.include_router(mikrotik.router)
 app.include_router(settings_router.router)
+app.include_router(stats_router.router)
 
 app.mount(
     "/static",
