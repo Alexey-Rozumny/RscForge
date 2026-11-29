@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -82,6 +83,12 @@ async def run_update_script() -> dict[str, Any]:
         }
     except MikroTikError:
         raise
+    except asyncio.TimeoutError as exc:
+        raise MikroTikError(
+            f"Таймаут MikroTik API ({settings.mikrotik_timeout:g} с): "
+            "скрипт не успел завершиться. Увеличьте RSCFORGE_MIKROTIK_TIMEOUT "
+            "и idle-timeout у /tool fetch."
+        ) from exc
     except Exception as exc:
         logger.warning("MikroTik API %s: %s", settings.mikrotik_host, exc)
         raise MikroTikError(f"Ошибка MikroTik API: {str(exc)[:300]}") from exc

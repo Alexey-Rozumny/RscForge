@@ -11,8 +11,9 @@ from rscforge import mikrotik
 
 
 class FakeScripts:
-    def __init__(self, rows: list[dict]) -> None:
+    def __init__(self, rows: list[dict], run_error: Exception | None = None) -> None:
         self.rows = rows
+        self.run_error = run_error
         self.run_calls: list[tuple[str, dict]] = []
 
     def __aiter__(self):
@@ -24,6 +25,8 @@ class FakeScripts:
 
     async def __call__(self, command: str, **kwargs):
         self.run_calls.append((command, kwargs))
+        if self.run_error is not None:
+            raise self.run_error
         if False:  # make this an async generator, like librouteros.AsyncPath
             yield {}
 
@@ -41,8 +44,14 @@ class FakeApi:
         self.closed = True
 
 
-def setup_fake(monkeypatch, *, rows: list[dict], connect_error: Exception | None = None):
-    scripts = FakeScripts(rows)
+def setup_fake(
+    monkeypatch,
+    *,
+    rows: list[dict],
+    connect_error: Exception | None = None,
+    run_error: Exception | None = None,
+):
+    scripts = FakeScripts(rows, run_error=run_error)
     api = FakeApi(scripts)
     calls: list[dict] = []
 
@@ -129,6 +138,19 @@ def test_connection_error_is_wrapped(monkeypatch) -> None:
 
     with pytest.raises(mikrotik.MikroTikError, match="connection refused"):
         asyncio.run(mikrotik.run_update_script())
+
+
+def test_timeout_error_is_explained(monkeypatch) -> None:
+    _, api, _ = setup_fake(
+        monkeypatch,
+        rows=[{".id": "*1", "name": "rscforge-update"}],
+        run_error=asyncio.TimeoutError(),
+    )
+
+    with pytest.raises(mikrotik.MikroTikError, match="Таймаут MikroTik API"):
+        asyncio.run(mikrotik.run_update_script())
+
+    assert api.closed is True
 
 
 def test_status_does_not_expose_password(monkeypatch) -> None:
