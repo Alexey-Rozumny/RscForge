@@ -74,7 +74,7 @@ uvicorn rscforge.main:app --host 0.0.0.0 --port 8000
 | `RSCFORGE_MIKROTIK_USERNAME` | `admin` | Пользователь API MikroTik |
 | `RSCFORGE_MIKROTIK_PASSWORD` | пусто | Пароль пользователя API |
 | `RSCFORGE_MIKROTIK_SCRIPT` | `rscforge-update` | Имя скрипта на роутере |
-| `RSCFORGE_MIKROTIK_TIMEOUT` | `60` | Таймаут API, сек (ожидает завершения скрипта) |
+| `RSCFORGE_MIKROTIK_TIMEOUT` | `10` | Таймаут подключения к API, сек |
 
 ## Как пользоваться
 
@@ -166,14 +166,10 @@ address-list и не удалил старые записи.
 /user group add name=rscforge policy=ftp,read,write,test
 /user add name=api group=rscforge password=CHANGE_ME address=192.168.88.10/32
 /system script add name=rscforge-update policy=ftp,read,write,test source={
-    /tool fetch url="http://192.168.88.10:8080/export.rsc?token=CHANGE_ME" dst-path=rscforge.rsc idle-timeout=60s
+    /tool fetch url="http://192.168.88.10:8080/export.rsc?token=CHANGE_ME" dst-path=rscforge.rsc
     /import file-name=rscforge.rsc
 }
 ```
-
-`idle-timeout` увеличен: `/export.rsc` сначала разрешает домены и только
-затем отдаёт файл, а стандартного таймаута `/tool fetch` в 10 с может не хватить.
-Если сервер слушает другой порт, замените `8080` в URL на `RSCFORGE_HTTP_PORT`.
 
 В WinBox те же права ставятся галочками: `System → Users → Groups` и
 `System → Scripts → rscforge-update → Policy` (`ftp`, `read`, `write`, `test`).
