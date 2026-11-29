@@ -77,6 +77,23 @@
     toast(error instanceof Error ? error.message : String(error), "err");
   }
 
+  async function runMikrotikScript() {
+    return api("/api/mikrotik/run", { method: "POST" });
+  }
+
+  $("#mikrotik-run").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const result = await runMikrotikScript();
+      toast(`MikroTik: скрипт «${result.script}» запущен`);
+    } catch (error) {
+      errorToast(error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   // ---------------------------------------------------------------- tabs
 
   $$(".tab").forEach((button) => {
@@ -454,7 +471,16 @@
       const parts = [`Добавлено: ${result.created}`];
       if (result.duplicates) parts.push(`дубликатов: ${result.duplicates}`);
       if (result.skipped.length) parts.push(`пропущено: ${result.skipped.length}`);
-      toast(parts.join(", "));
+      let pushFailed = false;
+      if (result.mikrotik) {
+        if (result.mikrotik.ok) {
+          parts.push("MikroTik обновлён");
+        } else {
+          pushFailed = true;
+          parts.push(`MikroTik: ${result.mikrotik.error}`);
+        }
+      }
+      toast(parts.join(", "), pushFailed ? "err" : "ok");
       form.reset();
       await loadEntries();
       await loadStats();
@@ -513,6 +539,9 @@
       <dt>Пользователь</dt><dd>${escapeHtml(readonly.username)}</dd>
       <dt>Basic-аутентификация</dt><dd>${readonly.auth_enabled ? "включена" : "выключена"}</dd>
       <dt>Токен экспорта</dt><dd>${readonly.export_token_enabled ? "задан" : "не задан"}</dd>
+      <dt>MikroTik API</dt><dd>${readonly.mikrotik?.configured ? "настроен" : "не настроен"}</dd>
+      <dt>Хост MikroTik</dt><dd>${escapeHtml(readonly.mikrotik?.host || "—")}</dd>
+      <dt>Скрипт MikroTik</dt><dd>${escapeHtml(readonly.mikrotik?.script || "—")}</dd>
       <dt>Версия</dt><dd>${escapeHtml(readonly.version)}</dd>
     `;
   }

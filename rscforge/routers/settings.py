@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from .. import __version__
+from .. import mikrotik
 from .. import repositories as repo
 from ..config import settings
 from ..schemas import SettingsUpdate
@@ -31,6 +32,7 @@ def _payload() -> dict:
             "auth_enabled": bool(settings.password),
             "export_token_enabled": bool(settings.export_token),
             "version": __version__,
+            "mikrotik": mikrotik.status(),
         },
     }
 

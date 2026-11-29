@@ -71,6 +71,13 @@ code {
   letter-spacing: 0.04em;
 }
 
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .stats { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .pill {

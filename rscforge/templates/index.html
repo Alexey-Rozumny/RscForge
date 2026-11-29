@@ -17,7 +17,13 @@
         <p class="muted small">address-list для MikroTik · v{{ version }}</p>
       </div>
     </div>
-    <div class="stats" id="stats"></div>
+    <div class="topbar-actions">
+      <div class="stats" id="stats"></div>
+      <button id="mikrotik-run" class="ghost" type="button"
+        title="Запустить на MikroTik скрипт fetch + import через API">
+        Отправить на MikroTik
+      </button>
+    </div>
   </header>
 
   <nav class="tabs">
@@ -255,6 +261,15 @@
           Пользователь, пароль и токен экспорта задаются переменными окружения
           <code>RSCFORGE_USERNAME</code>, <code>RSCFORGE_PASSWORD</code> и
           <code>RSCFORGE_EXPORT_TOKEN</code>. После изменения перезапустите контейнер.
+        </p>
+        <p class="muted small">
+          Для push-обновления задайте <code>RSCFORGE_MIKROTIK_HOST</code>,
+          <code>RSCFORGE_MIKROTIK_USERNAME</code>,
+          <code>RSCFORGE_MIKROTIK_PASSWORD</code> и имя скрипта
+          <code>RSCFORGE_MIKROTIK_SCRIPT</code>. Скрипт создаётся на роутере
+          вручную и содержит <code>/tool fetch</code> + <code>/import</code>.
+          При ручном добавлении записей обновление запускается автоматически,
+          для источников — кнопкой «Отправить на MikroTik».
         </p>
       </div>
     </section>
