@@ -45,6 +45,11 @@ def main() -> None:
         )
         assert created.status_code == 201, created.text
         assert created.json()["created"] == 2
+        # MikroTik не настроен — push не выполняется, но записи сохранены.
+        assert created.json()["mikrotik"] is None
+        mikrotik_status = client.get("/api/mikrotik").json()
+        assert mikrotik_status["configured"] is False
+        assert client.post("/api/mikrotik/run").status_code == 503
 
         upload = client.post(
             "/api/sources/upload",
@@ -86,6 +91,31 @@ def main() -> None:
         deleted = client.delete(f"/api/sources/{source['id']}")
         assert deleted.status_code == 204
         assert client.get("/api/entries/stats").json()["total"] == 2
+
+        # С имитацией настроенного API: ручное добавление и кнопка запускают push.
+        from dataclasses import replace  # noqa: E402
+
+        from rscforge import mikrotik  # noqa: E402
+
+        calls: list[str] = []
+
+        async def fake_push() -> dict:
+            calls.append("ok")
+            return {"ok": True, "host": "192.0.2.1", "script": "rscforge-update"}
+
+        original_push = mikrotik.run_update_script
+        original_settings = mikrotik.settings
+        mikrotik.settings = replace(original_settings, mikrotik_host="192.0.2.1")
+        mikrotik.run_update_script = fake_push
+        try:
+            pushed = client.post("/api/entries", json={"value": "push.example"})
+            assert pushed.json()["mikrotik"]["ok"] is True
+            assert len(calls) == 1
+            assert client.post("/api/mikrotik/run").status_code == 200
+            assert len(calls) == 2
+        finally:
+            mikrotik.run_update_script = original_push
+            mikrotik.settings = original_settings
 
     print(f"smoke ok ({data_dir})")
 

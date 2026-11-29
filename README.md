@@ -15,6 +15,9 @@ RouterOS v7 (PBR / маршрутизация в VPN).
 - DNS-резолв доменов на сервере: в `.rsc` попадают IPv4-адреса, а домен
   сохраняется в комментарии записи.
 - Автоматическое обновление по расписанию и кнопка «Обновить все».
+- Push-обновление MikroTik: сервер по классическому API (8728) запускает
+  заранее созданный скрипт с `/tool fetch` + `/import`. Ручное добавление
+  записей запускает его сразу, внешние источники — кнопкой.
 - Редактирование записей: поиск, фильтры, включение/выключение, удаление.
 - Генерация `.rsc` с идемпотентным обновлением address-list.
 - Опциональный PBR-блок: mangle, routing table и default route через VPN.
@@ -66,6 +69,12 @@ uvicorn rscforge.main:app --host 0.0.0.0 --port 8000
 | `RSCFORGE_DNS_CACHE_TTL` | `600` | Время жизни DNS-кэша, сек |
 | `RSCFORGE_DNS_TIMEOUT` | `5` | Таймаут DNS-запроса, сек |
 | `RSCFORGE_DNS_CONCURRENCY` | `32` | Параллельных DNS-запросов |
+| `RSCFORGE_MIKROTIK_HOST` | пусто | IP/FQDN MikroTik; пусто — push выключен |
+| `RSCFORGE_MIKROTIK_PORT` | `8728` | Порт классического API |
+| `RSCFORGE_MIKROTIK_USERNAME` | `admin` | Пользователь API MikroTik |
+| `RSCFORGE_MIKROTIK_PASSWORD` | пусто | Пароль пользователя API |
+| `RSCFORGE_MIKROTIK_SCRIPT` | `rscforge-update` | Имя скрипта на роутере |
+| `RSCFORGE_MIKROTIK_TIMEOUT` | `10` | Таймаут подключения к API, сек |
 
 ## Как пользоваться
 
@@ -143,6 +152,40 @@ address-list и не удалил старые записи.
     user=admin password="CHANGE_ME" dst-path=rscforge.rsc
 ```
 
+### Обновление по инициативе сервера
+
+Вместо планировщика на роутере сервер может сам запускать тот же скрипт
+через классический API MikroTik (порт 8728). Скрипт создаётся на роутере
+вручную, сервер только выполняет `/system/script/run`:
+
+```rsc
+/ip service set api disabled=no
+# пользователь API должен иметь права на запуск скрипта (обычно read, write, test)
+/system script add name=rscforge-update source={
+    /tool fetch url="http://192.168.88.10:8080/export.rsc?token=CHANGE_ME" dst-path=rscforge.rsc
+    /import file-name=rscforge.rsc
+}
+```
+
+Настройте сервис `api` и отдельного пользователя с правами на запуск скрипта,
+затем заполните переменные окружения:
+
+```bash
+RSCFORGE_MIKROTIK_HOST=192.168.88.1
+RSCFORGE_MIKROTIK_USERNAME=api
+RSCFORGE_MIKROTIK_PASSWORD=CHANGE_ME
+RSCFORGE_MIKROTIK_SCRIPT=rscforge-update
+```
+
+После этого:
+
+- добавление доменов/IP/CIDR в поле «Добавить вручную» сразу запускает
+  скрипт на MikroTik;
+- после обновления внешних источников нажмите «Отправить на MikroTik»;
+
+Статус интеграции виден на вкладке «Настройки». Если роутер недоступен,
+записи в RscForge всё равно сохраняются, а ошибка отображается в уведомлении.
+
 ### PBR-блок
 
 Если включить PBR, в `.rsc` добавляются:
@@ -199,6 +242,8 @@ add list="vpn-filter" address=10.0.0.0/8 comment="rscforge:LAN"
 | `GET` | `/api/export/download` | Скачивание `.rsc` из UI |
 | `GET` | `/export.rsc` | Эндпоинт для MikroTik (токен или Basic auth) |
 | `GET/PATCH` | `/api/settings` | Настройки экспорта |
+| `GET` | `/api/mikrotik` | Статус интеграции с MikroTik |
+| `POST` | `/api/mikrotik/run` | Запустить скрипт обновления на MikroTik |
 
 ## Разработка
 
@@ -218,6 +263,7 @@ rscforge/
   parsers.py       # парсинг и нормализация
   htmlparse.py     # извлечение доменов из HTML-страниц
   resolver.py      # DNS-резолв доменов с кэшем
+  mikrotik.py      # запуск скрипта обновления через API MikroTik
   rsc.py           # генератор .rsc
   services.py      # загрузка и обновление источников
   scheduler.py     # периодическое обновление
@@ -244,6 +290,9 @@ tests/
   устройствам в сети.
 - Для MikroTik используйте `RSCFORGE_EXPORT_TOKEN`, чтобы не передавать
   пароль администратора в скриптах.
+- Сервис `api` (8728) не шифрует трафик: ограничьте его доступ списком адресов
+  сервера RscForge и используйте отдельного пользователя без прав `policy`
+  и `reboot`.
 - Не публикуйте сервис в интернет напрямую; при необходимости — reverse proxy
   с HTTPS.
 - Источники скачиваются сервером, поэтому не добавляйте URL от недоверенных
