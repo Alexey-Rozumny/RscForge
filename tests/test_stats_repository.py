@@ -113,6 +113,31 @@ def test_reverse_map_matches_cidr_labels(tmp_path, monkeypatch) -> None:
     assert domains[0]["ips"] == ["203.0.113.0/24"]
 
 
+def test_reverse_map_matches_overlapping_cidr_labels(tmp_path, monkeypatch) -> None:
+    setup_db(tmp_path, monkeypatch)
+    repository.replace_reverse_map(
+        {},
+        [
+            {
+                "normalized": "203.0.113.0/24",
+                "kind": "cidr",
+                "comment": "wide",
+                "source_name": None,
+            },
+            {
+                "normalized": "203.0.113.128/25",
+                "kind": "cidr",
+                "comment": "narrow",
+                "source_name": None,
+            },
+        ],
+    )
+    repository.store_flows([record(dst="203.0.113.200")])
+
+    domains = repository.top_lists(24, 10)
+    assert {item["domain"] for item in domains} == {"wide", "narrow"}
+
+
 def test_upsert_devices_reassigns_ip_between_macs(tmp_path, monkeypatch) -> None:
     setup_db(tmp_path, monkeypatch)
     assert repository.upsert_devices(
