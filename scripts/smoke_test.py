@@ -51,6 +51,10 @@ def main() -> None:
         assert mikrotik_status["configured"] is False
         assert client.post("/api/mikrotik/run").status_code == 503
 
+        stats = client.get("/api/stats/summary")
+        assert stats.status_code == 200, stats.text
+        assert stats.json()["window"]["hours"] == 24
+
         upload = client.post(
             "/api/sources/upload",
             files={"file": ("list.txt", b"0.0.0.0 ads.example.com\n", "text/plain")},
