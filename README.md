@@ -225,12 +225,14 @@ RSCFORGE_MIKROTIK_SCRIPT=rscforge-update
 
 /ip/firewall/address-list
 remove [find list="vpn-filter" comment~"^rscforge:"]
-add list="vpn-filter" address=93.184.216.34 comment="rscforge:example.com"
-add list="vpn-filter" address=10.0.0.0/8 comment="rscforge:LAN"
+:if ([:len [/ip/firewall/address-list/find list="vpn-filter" address=93.184.216.34]] = 0) do={ add list="vpn-filter" address=93.184.216.34 comment="rscforge:example.com" }
+:if ([:len [/ip/firewall/address-list/find list="vpn-filter" address=10.0.0.0/8]] = 0) do={ add list="vpn-filter" address=10.0.0.0/8 comment="rscforge:LAN" }
 ```
 
 Обновление идемпотентно: удаляются только записи с комментарием `rscforge:`,
-поэтому ручные записи в том же address-list не затрагиваются.
+поэтому ручные записи в том же address-list не затрагиваются. Если адрес уже
+присутствует (например, добавлен вручную), `add` пропускается — импорт не
+прерывается ошибкой `already have such entry`.
 
 ## API
 
