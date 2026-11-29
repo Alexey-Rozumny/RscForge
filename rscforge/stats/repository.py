@@ -331,36 +331,54 @@ def get_dhcp_status() -> dict[str, Any]:
 def summary(hours: int) -> dict[str, Any]:
     cutoff = _window(hours)["from"]
     with get_conn() as conn:
-        row = conn.execute(
+        flow_rows = conn.execute(
             """
-            SELECT COUNT(*) AS records,
-                   COALESCE(SUM(flows), 0) AS hits,
-                   COALESCE(SUM(packets), 0) AS packets,
-                   COALESCE(SUM(octets), 0) AS octets,
-                   COUNT(DISTINCT src_ip) AS unique_src_ips,
-                   COUNT(DISTINCT dst_ip) AS unique_dst_ips
+            SELECT src_ip, dst_ip, flows, packets, octets
               FROM flow_stats
              WHERE bucket_start >= ?
             """,
             (cutoff,),
-        ).fetchone()
+        ).fetchall()
         known_ips = {
             row["ip"]
             for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
         }
-        recent_ips = {
-            row["ip"]
-            for row in conn.execute(
-                "SELECT DISTINCT ip FROM device_stats WHERE bucket_start >= ?",
-                (cutoff,),
-            )
-        }
-        local_ips = {ip for ip in recent_ips if _is_local_ip(ip, known_ips)}
-        known = len(known_ips)
-        active_ips = len(local_ips)
-        active = len(local_ips & known_ips)
+        index = _label_index(conn)
+
+    records = 0
+    hits = 0
+    packets = 0
+    octets = 0
+    src_ips: set[str] = set()
+    dst_ips: set[str] = set()
+    local_ips: set[str] = set()
+    for row in flow_rows:
+        src_labels = _labels_for(row["src_ip"], index)
+        dst_labels = _labels_for(row["dst_ip"], index)
+        if not src_labels and not dst_labels:
+            continue
+        records += 1
+        hits += row["flows"]
+        packets += row["packets"]
+        octets += row["octets"]
+        src_ips.add(row["src_ip"])
+        dst_ips.add(row["dst_ip"])
+        for ip in (row["src_ip"], row["dst_ip"]):
+            if _is_local_ip(ip, known_ips):
+                local_ips.add(ip)
+
+    known = len(known_ips)
+    active_ips = len(local_ips)
+    active = len(local_ips & known_ips)
     return {
-        "flows": dict(row),
+        "flows": {
+            "records": records,
+            "hits": hits,
+            "packets": packets,
+            "octets": octets,
+            "unique_src_ips": len(src_ips),
+            "unique_dst_ips": len(dst_ips),
+        },
         "devices": {"known": known, "active": active, "active_ips": active_ips},
     }
 
@@ -414,22 +432,11 @@ def top_devices(hours: int, limit: int) -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT ip,
-                   SUM(flows) AS flows,
-                   SUM(packets) AS packets,
-                   SUM(octets) AS octets,
-                   MAX(bucket_start) AS last_seen_at
-              FROM (
-                    SELECT src_ip AS ip, flows, packets, octets, bucket_start
-                      FROM flow_stats WHERE bucket_start >= ?
-                    UNION ALL
-                    SELECT dst_ip AS ip, flows, packets, octets, bucket_start
-                      FROM flow_stats WHERE bucket_start >= ?
-                   )
-             GROUP BY ip
-             ORDER BY octets DESC, packets DESC, flows DESC
+            SELECT src_ip, dst_ip, flows, packets, octets, bucket_start
+              FROM flow_stats
+             WHERE bucket_start >= ?
             """,
-            (cutoff, cutoff),
+            (cutoff,),
         ).fetchall()
         known_ips = {
             row["ip"]
@@ -437,35 +444,67 @@ def top_devices(hours: int, limit: int) -> list[dict[str, Any]]:
         }
         index = _label_index(conn)
 
-        items: list[dict[str, Any]] = []
-        for row in rows:
-            ip = row["ip"]
+    devices: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        src_labels = _labels_for(row["src_ip"], index)
+        dst_labels = _labels_for(row["dst_ip"], index)
+        labels = src_labels | dst_labels
+        if not labels:
+            continue
+        for ip in {row["src_ip"], row["dst_ip"]}:
             if not _is_local_ip(ip, known_ips):
                 continue
-            identity = _device_identity(conn, ip)
-            related = conn.execute(
-                """
-                SELECT src_ip, dst_ip, flows, packets, octets, bucket_start
-                  FROM flow_stats
-                 WHERE bucket_start >= ? AND (src_ip = ? OR dst_ip = ?)
-                """,
-                (cutoff, ip, ip),
-            ).fetchall()
-            top = _label_totals(related, index)[:10]
-            items.append(
+            item = devices.setdefault(
+                ip,
                 {
                     "ip": ip,
-                    **identity,
-                    "flows": row["flows"],
-                    "packets": row["packets"],
-                    "octets": row["octets"],
-                    "last_seen_at": row["last_seen_at"],
-                    "domains": [item["domain"] for item in top],
+                    "flows": 0,
+                    "packets": 0,
+                    "octets": 0,
+                    "last_seen_at": row["bucket_start"],
+                    "labels": defaultdict(lambda: [0, 0, 0]),
+                },
+            )
+            item["flows"] += row["flows"]
+            item["packets"] += row["packets"]
+            item["octets"] += row["octets"]
+            item["last_seen_at"] = max(item["last_seen_at"], row["bucket_start"])
+            for label in labels:
+                totals = item["labels"][label]
+                totals[0] += row["flows"]
+                totals[1] += row["packets"]
+                totals[2] += row["octets"]
+
+    with get_conn() as conn:
+        items: list[dict[str, Any]] = []
+        ordered = sorted(
+            devices.values(),
+            key=lambda item: (item["octets"], item["packets"], item["flows"]),
+            reverse=True,
+        )
+        for item in ordered[:limit]:
+            label_totals = item.pop("labels")
+            top = [
+                {
+                    "domain": label,
+                    "flows": values[0],
+                    "packets": values[1],
+                    "octets": values[2],
+                }
+                for label, values in sorted(
+                    label_totals.items(),
+                    key=lambda pair: (pair[1][2], pair[1][0]),
+                    reverse=True,
+                )[:10]
+            ]
+            items.append(
+                {
+                    **item,
+                    **_device_identity(conn, item["ip"]),
+                    "domains": [entry["domain"] for entry in top],
                     "top_domains": top,
                 }
             )
-            if len(items) >= limit:
-                break
     return items
 
 
@@ -506,14 +545,9 @@ def timeseries(hours: int, bucket: str) -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT bucket_start,
-                   SUM(flows) AS flows,
-                   SUM(packets) AS packets,
-                   SUM(octets) AS octets
+            SELECT src_ip, dst_ip, flows, packets, octets, bucket_start
               FROM flow_stats
              WHERE bucket_start >= ?
-             GROUP BY bucket_start
-             ORDER BY bucket_start
             """,
             (cutoff,),
         ).fetchall()
@@ -521,17 +555,15 @@ def timeseries(hours: int, bucket: str) -> list[dict[str, Any]]:
             row["ip"]
             for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
         }
-        device_rows = conn.execute(
-            "SELECT bucket_start, ip FROM device_stats WHERE bucket_start >= ?",
-            (cutoff,),
-        ).fetchall()
+        index = _label_index(conn)
 
     device_counts: dict[str, set[str]] = defaultdict(set)
-    for row in device_rows:
-        if _is_local_ip(row["ip"], known_ips):
-            device_counts[row["bucket_start"]].add(row["ip"])
     points: dict[str, dict[str, Any]] = {}
     for row in rows:
+        src_labels = _labels_for(row["src_ip"], index)
+        dst_labels = _labels_for(row["dst_ip"], index)
+        if not src_labels and not dst_labels:
+            continue
         ts = row["bucket_start"]
         key = ts[:13] + ":00:00+00:00" if bucket == "hour" else ts
         point = points.setdefault(
@@ -540,7 +572,10 @@ def timeseries(hours: int, bucket: str) -> list[dict[str, Any]]:
         point["flows"] += row["flows"]
         point["packets"] += row["packets"]
         point["octets"] += row["octets"]
-        point["devices"] = max(point["devices"], len(device_counts.get(ts, ())))
+        for ip in (row["src_ip"], row["dst_ip"]):
+            if _is_local_ip(ip, known_ips):
+                device_counts[key].add(ip)
+        point["devices"] = max(point["devices"], len(device_counts[key]))
 
     if bucket == "hour":
         start = _now().replace(minute=0, second=0, microsecond=0) - timedelta(

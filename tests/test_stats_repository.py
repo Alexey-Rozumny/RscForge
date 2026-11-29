@@ -144,8 +144,8 @@ def test_stats_query_shapes(tmp_path, monkeypatch) -> None:
     )
 
     summary = repository.summary(24)
-    assert summary["flows"]["hits"] == 2
-    assert summary["flows"]["packets"] == 14
+    assert summary["flows"]["hits"] == 1
+    assert summary["flows"]["packets"] == 5
     assert summary["devices"]["known"] == 1
     assert summary["devices"]["active"] == 1
     assert summary["devices"]["active_ips"] == 1
@@ -153,6 +153,8 @@ def test_stats_query_shapes(tmp_path, monkeypatch) -> None:
     devices = repository.top_devices(24, 10)
     assert [item["ip"] for item in devices] == ["192.168.88.50"]
     assert devices[0]["hostname"] == "laptop"
+    assert devices[0]["flows"] == 1
+    assert devices[0]["packets"] == 5
     assert devices[0]["top_domains"][0]["domain"] == "example.com"
 
     domains = repository.top_lists(24, 10)
@@ -161,4 +163,4 @@ def test_stats_query_shapes(tmp_path, monkeypatch) -> None:
 
     points = repository.timeseries(24, "hour")
     assert len(points) == 24
-    assert points[-1]["flows"] == 2
+    assert points[-1]["flows"] == 1
