@@ -95,7 +95,7 @@
     const flows = data.flows || {};
     const devices = data.devices || {};
     const cards = [
-      ["Попаданий", fmtNumber(flows.hits ?? flows.records)],
+      ["Совпадений", fmtNumber(flows.hits ?? flows.records)],
       ["Пакетов", fmtNumber(flows.packets)],
       ["Трафик", fmtBytes(flows.octets)],
       ["Устройств", `${fmtNumber(devices.active)} / ${fmtNumber(devices.known)}`],
@@ -123,7 +123,7 @@
       viewBox: `0 0 ${width} ${height}`,
       preserveAspectRatio: "none",
       role: "img",
-      "aria-label": "Трафик по времени",
+      "aria-label": "Трафик по совпадениям с address-list",
     });
 
     for (let step = 1; step <= 4; step += 1) {
@@ -157,7 +157,7 @@
         svgElement(
           "title",
           {},
-          `${point.ts} · ${fmtBytes(value)} · ${fmtNumber(point.flows)} попаданий`
+          `${point.ts} · ${fmtBytes(value)} · ${fmtNumber(point.flows)} совпадений`
         )
       );
       svg.appendChild(rect);
@@ -170,7 +170,7 @@
     const body = $("#stats-devices-body");
     const items = data.items || [];
     if (!items.length) {
-      body.innerHTML = `<tr><td colspan="5" class="empty">Нет попаданий за выбранный период</td></tr>`;
+      body.innerHTML = `<tr><td colspan="5" class="empty">Нет совпадений за выбранный период</td></tr>`;
       return;
     }
     body.innerHTML = items.map((item) => {
