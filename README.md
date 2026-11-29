@@ -74,7 +74,7 @@ uvicorn rscforge.main:app --host 0.0.0.0 --port 8000
 | `RSCFORGE_MIKROTIK_USERNAME` | `admin` | Пользователь API MikroTik |
 | `RSCFORGE_MIKROTIK_PASSWORD` | пусто | Пароль пользователя API |
 | `RSCFORGE_MIKROTIK_SCRIPT` | `rscforge-update` | Имя скрипта на роутере |
-| `RSCFORGE_MIKROTIK_TIMEOUT` | `600` | Таймаут API, сек (ожидает завершения скрипта) |
+| `RSCFORGE_MIKROTIK_TIMEOUT` | `10` | Таймаут подключения к API, сек |
 
 ## Как пользоваться
 
@@ -166,14 +166,10 @@ address-list и не удалил старые записи.
 /user group add name=rscforge policy=ftp,read,write,test
 /user add name=api group=rscforge password=CHANGE_ME address=192.168.88.10/32
 /system script add name=rscforge-update policy=ftp,read,write,test source={
-    /tool fetch url="http://192.168.88.10:8080/export.rsc?token=CHANGE_ME" dst-path=rscforge.rsc idle-timeout=600s
+    /tool fetch url="http://192.168.88.10:8080/export.rsc?token=CHANGE_ME" dst-path=rscforge.rsc
     /import file-name=rscforge.rsc
 }
 ```
-
-Для больших списков оба таймаута важны: `/system/script/run` ожидает
-завершения импорта, а `/tool fetch` обрывается через 10 с без активности.
-Если сервер слушает другой порт, замените `8080` в URL на `RSCFORGE_HTTP_PORT`.
 
 В WinBox те же права ставятся галочками: `System → Users → Groups` и
 `System → Scripts → rscforge-update → Policy` (`ftp`, `read`, `write`, `test`).
@@ -229,14 +225,12 @@ RSCFORGE_MIKROTIK_SCRIPT=rscforge-update
 
 /ip/firewall/address-list
 remove [find list="vpn-filter" comment~"^rscforge:"]
-:if ([:len [/ip/firewall/address-list/find list="vpn-filter" address=93.184.216.34]] = 0) do={ add list="vpn-filter" address=93.184.216.34 comment="rscforge:example.com" }
-:if ([:len [/ip/firewall/address-list/find list="vpn-filter" address=10.0.0.0/8]] = 0) do={ add list="vpn-filter" address=10.0.0.0/8 comment="rscforge:LAN" }
+add list="vpn-filter" address=93.184.216.34 comment="rscforge:example.com"
+add list="vpn-filter" address=10.0.0.0/8 comment="rscforge:LAN"
 ```
 
 Обновление идемпотентно: удаляются только записи с комментарием `rscforge:`,
-поэтому ручные записи в том же address-list не затрагиваются. Если адрес уже
-присутствует (например, добавлен вручную), `add` пропускается — импорт не
-прерывается ошибкой `already have such entry`.
+поэтому ручные записи в том же address-list не затрагиваются.
 
 ## API
 
