@@ -21,6 +21,18 @@ class AppSettings:
     dns_cache_ttl: float
     dns_timeout: float
     dns_concurrency: int
+    mikrotik_host: str
+    mikrotik_port: int
+    mikrotik_username: str
+    mikrotik_password: str
+    mikrotik_script: str
+    mikrotik_timeout: float
+
+    @property
+    def mikrotik_enabled(self) -> bool:
+        return bool(
+            self.mikrotik_host and self.mikrotik_username and self.mikrotik_script
+        )
 
 
 def load_settings() -> AppSettings:
@@ -47,6 +59,12 @@ def load_settings() -> AppSettings:
         dns_cache_ttl=float(os.getenv("RSCFORGE_DNS_CACHE_TTL", "600")),
         dns_timeout=float(os.getenv("RSCFORGE_DNS_TIMEOUT", "5")),
         dns_concurrency=max(1, int(os.getenv("RSCFORGE_DNS_CONCURRENCY", "32"))),
+        mikrotik_host=os.getenv("RSCFORGE_MIKROTIK_HOST", "").strip(),
+        mikrotik_port=int(os.getenv("RSCFORGE_MIKROTIK_PORT", "8728")),
+        mikrotik_username=os.getenv("RSCFORGE_MIKROTIK_USERNAME", "admin").strip(),
+        mikrotik_password=os.getenv("RSCFORGE_MIKROTIK_PASSWORD", ""),
+        mikrotik_script=os.getenv("RSCFORGE_MIKROTIK_SCRIPT", "rscforge-update").strip(),
+        mikrotik_timeout=float(os.getenv("RSCFORGE_MIKROTIK_TIMEOUT", "10")),
     )
 
 

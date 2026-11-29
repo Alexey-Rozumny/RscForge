@@ -3,7 +3,9 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 
+from .. import mikrotik
 from .. import repositories as repo
+from ..mikrotik import MikroTikError
 from ..parsers import parse_text, parse_value
 from ..schemas import BulkEntries, EntryCreate, EntryUpdate
 
@@ -36,7 +38,7 @@ def stats() -> dict:
 
 
 @router.post("", status_code=201)
-def create_entries(payload: EntryCreate) -> dict:
+async def create_entries(payload: EntryCreate) -> dict:
     result = parse_text(payload.value)
     if not result.entries:
         raise HTTPException(
@@ -58,11 +60,21 @@ def create_entries(payload: EntryCreate) -> dict:
         except ValueError:
             duplicates += 1
 
+    # Ручное добавление сразу инициирует обновление address-list на MikroTik.
+    # Ошибка push не отменяет уже сохранённые записи — она возвращается в ответе.
+    push: dict | None = None
+    if created and mikrotik.status()["configured"]:
+        try:
+            push = await mikrotik.run_update_script()
+        except MikroTikError as exc:
+            push = {"ok": False, "error": str(exc)}
+
     return {
         "created": len(created),
         "duplicates": duplicates,
         "skipped": result.skipped,
         "items": created,
+        "mikrotik": push,
     }
 
 

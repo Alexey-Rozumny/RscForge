@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .auth import auth_middleware
 from .db import init_db
-from .routers import entries, export, pages, sources
+from .routers import entries, export, mikrotik, pages, sources
 from .routers import settings as settings_router
 from .scheduler import scheduler_loop
 
@@ -48,6 +48,7 @@ app.include_router(pages.router)
 app.include_router(sources.router)
 app.include_router(entries.router)
 app.include_router(export.router)
+app.include_router(mikrotik.router)
 app.include_router(settings_router.router)
 
 app.mount(
