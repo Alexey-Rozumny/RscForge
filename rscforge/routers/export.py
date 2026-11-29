@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
 from .. import repositories as repo
 from .. import resolver
 from ..rsc import domain_targets, generate_rsc
+from ..stats.repository import replace_reverse_map
 
 router = APIRouter(tags=["export"])
+logger = logging.getLogger(__name__)
 
 
 async def _build() -> tuple[str, dict]:
@@ -23,6 +27,13 @@ async def _build() -> tuple[str, dict]:
                 "Экспорт остановлен, чтобы не очистить address-list."
             ),
         )
+    # Карта IP -> домен нужна дашборду для сопоставления flow-записей
+    # с записями address-list. Ошибка статистики не должна ломать экспорт.
+    try:
+        replace_reverse_map(resolved, entries)
+    except Exception:
+        logger.exception("Не удалось сохранить карту IP -> домен")
+
     return generate_rsc(entries, values, resolved)
 
 
