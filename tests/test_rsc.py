@@ -61,6 +61,12 @@ def test_basic_export() -> None:
         'comment="rscforge:example.com"' in content
     )
     assert 'add list="vpn-filter" address=10.0.0.0/8 comment="rscforge:LAN"' in content
+    assert (
+        ':if ([:len [/ip/firewall/address-list/find '
+        'list="vpn-filter" address=93.184.216.34]] = 0) do={ '
+        'add list="vpn-filter" address=93.184.216.34 '
+        'comment="rscforge:example.com" }' in content
+    )
     assert "/ip/firewall/mangle" not in content
 
 

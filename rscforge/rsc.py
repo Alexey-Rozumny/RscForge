@@ -155,9 +155,13 @@ def generate_rsc(
         f'remove [find list={_quote(list_name)} comment~{_quote("^" + COMMENT_PREFIX)}]'
     )
     for address, labels in ordered:
+        # В списке может уже быть такой адрес (например, добавленный вручную).
+        # Не трогаем чужую запись, но и не падаем с "already have such entry".
         lines.append(
+            f':if ([:len [/ip/firewall/address-list/find '
+            f'list={_quote(list_name)} address={address}]] = 0) do={{ '
             f"add list={_quote(list_name)} address={address} "
-            f"comment={_quote(_comment(labels))}"
+            f"comment={_quote(_comment(labels))} }}"
         )
 
     if include_pbr:

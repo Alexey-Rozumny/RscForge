@@ -64,7 +64,7 @@ def load_settings() -> AppSettings:
         mikrotik_username=os.getenv("RSCFORGE_MIKROTIK_USERNAME", "admin").strip(),
         mikrotik_password=os.getenv("RSCFORGE_MIKROTIK_PASSWORD", ""),
         mikrotik_script=os.getenv("RSCFORGE_MIKROTIK_SCRIPT", "rscforge-update").strip(),
-        mikrotik_timeout=float(os.getenv("RSCFORGE_MIKROTIK_TIMEOUT", "10")),
+        mikrotik_timeout=float(os.getenv("RSCFORGE_MIKROTIK_TIMEOUT", "60")),
     )
 
 
