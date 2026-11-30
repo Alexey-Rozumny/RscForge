@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import ipaddress
-from collections import defaultdict
+import threading
+import time
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from ..config import settings
 from ..db import get_conn
 from ..repositories import utcnow
-from .schema import init_stats_db  # noqa: F401  (re-export for main.py)
 
 if TYPE_CHECKING:
     from .netflow import FlowRecord
@@ -216,6 +217,7 @@ def replace_reverse_map(
                 rows,
             )
     labels = {label for values in inverted.values() for label in values}
+    invalidate_stats_cache()
     return {
         "ips": len(inverted),
         "labels": len(labels),
@@ -274,6 +276,48 @@ def _label_index(conn: Any) -> _LabelIndex:
         except ValueError:
             continue
     return _LabelIndex(exact, networks)
+
+
+_DASHBOARD_TTL_SECONDS = 15.0
+_DASHBOARD_MAX_ENTRIES = 16
+
+_dashboard_cache: "OrderedDict[tuple[str, int, str], tuple[float, dict[str, Any]]]" = (
+    OrderedDict()
+)
+_dashboard_lock = threading.Lock()
+_build_lock = threading.Lock()
+
+_index_lock = threading.Lock()
+_index_cache: _LabelIndex | None = None
+
+
+def invalidate_stats_cache() -> None:
+    """Drop cached aggregates and the parsed address map.
+
+    Called after the IP -> label map changes (export) or the schema is
+    (re)created, so the next dashboard request reads fresh data.
+    """
+    global _index_cache
+    with _dashboard_lock:
+        _dashboard_cache.clear()
+    with _index_lock:
+        _index_cache = None
+
+
+def init_stats_db() -> None:
+    """Create statistics tables and reset cached aggregates."""
+    from .schema import init_stats_db as _init_stats_db
+
+    _init_stats_db()
+    invalidate_stats_cache()
+
+
+def _cached_label_index(conn: Any) -> _LabelIndex:
+    global _index_cache
+    with _index_lock:
+        if _index_cache is None:
+            _index_cache = _label_index(conn)
+        return _index_cache
 
 
 def _label_lookup(index: _LabelIndex) -> Callable[[str], set[str]]:
@@ -371,61 +415,6 @@ def get_dhcp_status() -> dict[str, Any]:
     return data
 
 
-def summary(hours: int) -> dict[str, Any]:
-    cutoff = _window(hours)["from"]
-    with get_conn() as conn:
-        flow_rows = conn.execute(
-            """
-            SELECT src_ip, dst_ip, flows, packets, octets
-              FROM flow_stats
-             WHERE bucket_start >= ?
-            """,
-            (cutoff,),
-        ).fetchall()
-        known_ips = {
-            row["ip"]
-            for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
-        }
-        lookup = _label_lookup(_label_index(conn))
-
-    records = 0
-    hits = 0
-    packets = 0
-    octets = 0
-    src_ips: set[str] = set()
-    dst_ips: set[str] = set()
-    local_ips: set[str] = set()
-    for row in flow_rows:
-        src_labels = lookup(row["src_ip"])
-        dst_labels = lookup(row["dst_ip"])
-        if not src_labels and not dst_labels:
-            continue
-        records += 1
-        hits += row["flows"]
-        packets += row["packets"]
-        octets += row["octets"]
-        src_ips.add(row["src_ip"])
-        dst_ips.add(row["dst_ip"])
-        for ip in (row["src_ip"], row["dst_ip"]):
-            if _is_local_ip(ip, known_ips):
-                local_ips.add(ip)
-
-    known = len(known_ips)
-    active_ips = len(local_ips)
-    active = len(local_ips & known_ips)
-    return {
-        "flows": {
-            "records": records,
-            "hits": hits,
-            "packets": packets,
-            "octets": octets,
-            "unique_src_ips": len(src_ips),
-            "unique_dst_ips": len(dst_ips),
-        },
-        "devices": {"known": known, "active": active, "active_ips": active_ips},
-    }
-
-
 def _device_identity(conn: Any, ip: str) -> dict[str, Any]:
     row = conn.execute(
         """
@@ -442,91 +431,153 @@ def _device_identity(conn: Any, ip: str) -> dict[str, Any]:
     return {"mac": row["mac"], "hostname": row["hostname"]}
 
 
-def _label_totals(
-    rows: Sequence[Mapping[str, Any]], lookup: Callable[[str], set[str]]
-) -> list[dict[str, Any]]:
-    totals: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        labels: set[str] = set()
-        for endpoint in (row["src_ip"], row["dst_ip"]):
-            labels.update(lookup(endpoint))
-        for label in labels:
-            item = totals.setdefault(
-                label,
-                {
-                    "domain": label,
-                    "flows": 0,
-                    "packets": 0,
-                    "octets": 0,
-                    "last_seen_at": row["bucket_start"],
-                },
-            )
-            item["flows"] += row["flows"]
-            item["packets"] += row["packets"]
-            item["octets"] += row["octets"]
-            item["last_seen_at"] = max(item["last_seen_at"], row["bucket_start"])
-    return sorted(
-        totals.values(), key=lambda item: (item["octets"], item["flows"]), reverse=True
-    )
+_DASHBOARD_DEVICE_LIMIT = 100
+_DASHBOARD_LIST_LIMIT = 100
 
 
-def top_devices(hours: int, limit: int) -> list[dict[str, Any]]:
+def _build_dashboard(hours: int, bucket: str) -> dict[str, Any]:
+    """Build every dashboard block in one pass over the flow table.
+
+    The four API blocks used to run the same full scan and the same label
+    matching independently. On a busy NetFlow database that meant four
+    multi-second CPU-bound requests competing for the GIL, which produced the
+    client-side timeouts. One pass keeps the work linear.
+    """
     cutoff = _window(hours)["from"]
+
     with get_conn() as conn:
-        rows = conn.execute(
-            """
-            SELECT src_ip, dst_ip, flows, packets, octets, bucket_start
-              FROM flow_stats
-             WHERE bucket_start >= ?
-            """,
-            (cutoff,),
-        ).fetchall()
         known_ips = {
             row["ip"]
             for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
         }
-        lookup = _label_lookup(_label_index(conn))
+        lookup = _label_lookup(_cached_label_index(conn))
 
-    devices: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        src_labels = lookup(row["src_ip"])
-        dst_labels = lookup(row["dst_ip"])
-        labels = src_labels | dst_labels
-        if not labels:
-            continue
-        for ip in {row["src_ip"], row["dst_ip"]}:
-            if not _is_local_ip(ip, known_ips):
+        local_cache: dict[str, bool] = {}
+
+        def is_local(ip: str) -> bool:
+            value = local_cache.get(ip)
+            if value is None:
+                value = _is_local_ip(ip, known_ips)
+                local_cache[ip] = value
+            return value
+
+        records = 0
+        hits = 0
+        packets = 0
+        octets = 0
+        src_ips: set[str] = set()
+        dst_ips: set[str] = set()
+        local_ips: set[str] = set()
+
+        device_counts: dict[str, set[str]] = defaultdict(set)
+        points: dict[str, dict[str, Any]] = {}
+        devices: dict[str, dict[str, Any]] = {}
+        label_totals: dict[str, dict[str, Any]] = {}
+
+        rows = conn.execute(
+            """
+            SELECT bucket_start, src_ip, dst_ip, flows, packets, octets
+              FROM flow_stats
+             WHERE bucket_start >= ?
+            """,
+            (cutoff,),
+        )
+        for bucket_start, src, dst, flow_count, packet_count, octet_count in rows:
+            src_labels = lookup(src)
+            dst_labels = lookup(dst)
+            if not src_labels and not dst_labels:
                 continue
-            item = devices.setdefault(
-                ip,
-                {
-                    "ip": ip,
+            labels = src_labels | dst_labels
+
+            records += 1
+            hits += flow_count
+            packets += packet_count
+            octets += octet_count
+            src_ips.add(src)
+            dst_ips.add(dst)
+
+            if bucket == "hour":
+                key = bucket_start[:13] + ":00:00+00:00"
+            else:
+                key = bucket_start
+            point = points.get(key)
+            if point is None:
+                point = points[key] = {
+                    "ts": key,
                     "flows": 0,
                     "packets": 0,
                     "octets": 0,
-                    "last_seen_at": row["bucket_start"],
-                    "labels": defaultdict(lambda: [0, 0, 0]),
-                },
-            )
-            item["flows"] += row["flows"]
-            item["packets"] += row["packets"]
-            item["octets"] += row["octets"]
-            item["last_seen_at"] = max(item["last_seen_at"], row["bucket_start"])
-            for label in labels:
-                totals = item["labels"][label]
-                totals[0] += row["flows"]
-                totals[1] += row["packets"]
-                totals[2] += row["octets"]
+                    "devices": 0,
+                }
+            point["flows"] += flow_count
+            point["packets"] += packet_count
+            point["octets"] += octet_count
 
-    with get_conn() as conn:
-        items: list[dict[str, Any]] = []
+            for ip in {src, dst}:
+                if not is_local(ip):
+                    continue
+                local_ips.add(ip)
+                device_counts[key].add(ip)
+
+                item = devices.get(ip)
+                if item is None:
+                    item = devices[ip] = {
+                        "ip": ip,
+                        "flows": 0,
+                        "packets": 0,
+                        "octets": 0,
+                        "last_seen_at": bucket_start,
+                        "labels": defaultdict(lambda: [0, 0, 0]),
+                    }
+                item["flows"] += flow_count
+                item["packets"] += packet_count
+                item["octets"] += octet_count
+                if bucket_start > item["last_seen_at"]:
+                    item["last_seen_at"] = bucket_start
+                for label in labels:
+                    totals = item["labels"][label]
+                    totals[0] += flow_count
+                    totals[1] += packet_count
+                    totals[2] += octet_count
+
+            for label in labels:
+                item = label_totals.get(label)
+                if item is None:
+                    item = label_totals[label] = {
+                        "domain": label,
+                        "flows": 0,
+                        "packets": 0,
+                        "octets": 0,
+                        "last_seen_at": bucket_start,
+                    }
+                item["flows"] += flow_count
+                item["packets"] += packet_count
+                item["octets"] += octet_count
+                if bucket_start > item["last_seen_at"]:
+                    item["last_seen_at"] = bucket_start
+
+        for key, ips in device_counts.items():
+            points[key]["devices"] = len(ips)
+
+        if bucket == "hour":
+            start = _now().replace(minute=0, second=0, microsecond=0) - timedelta(
+                hours=hours - 1
+            )
+            for offset in range(hours):
+                key = _iso(start + timedelta(hours=offset))
+                points.setdefault(
+                    key,
+                    {"ts": key, "flows": 0, "packets": 0, "octets": 0, "devices": 0},
+                )
+
+        device_items: list[dict[str, Any]] = []
         ordered = sorted(
             devices.values(),
             key=lambda item: (item["octets"], item["packets"], item["flows"]),
             reverse=True,
         )
-        for item in ordered[:limit]:
-            label_totals = item.pop("labels")
+        for item in ordered[:_DASHBOARD_DEVICE_LIMIT]:
+            label_totals_by_device = item.pop("labels")
             top = [
                 {
                     "domain": label,
@@ -535,12 +586,12 @@ def top_devices(hours: int, limit: int) -> list[dict[str, Any]]:
                     "octets": values[2],
                 }
                 for label, values in sorted(
-                    label_totals.items(),
+                    label_totals_by_device.items(),
                     key=lambda pair: (pair[1][2], pair[1][0]),
                     reverse=True,
                 )[:10]
             ]
-            items.append(
+            device_items.append(
                 {
                     **item,
                     **_device_identity(conn, item["ip"]),
@@ -548,24 +599,14 @@ def top_devices(hours: int, limit: int) -> list[dict[str, Any]]:
                     "top_domains": top,
                 }
             )
-    return items
 
-
-def top_lists(hours: int, limit: int) -> list[dict[str, Any]]:
-    cutoff = _window(hours)["from"]
-    with get_conn() as conn:
-        rows = conn.execute(
-            """
-            SELECT src_ip, dst_ip, flows, packets, octets, bucket_start
-              FROM flow_stats
-             WHERE bucket_start >= ?
-            """,
-            (cutoff,),
-        ).fetchall()
-        lookup = _label_lookup(_label_index(conn))
-        top = _label_totals(rows, lookup)[:limit]
-        items: list[dict[str, Any]] = []
-        for item in top:
+        list_items: list[dict[str, Any]] = []
+        ordered_labels = sorted(
+            label_totals.values(),
+            key=lambda item: (item["octets"], item["flows"]),
+            reverse=True,
+        )
+        for item in ordered_labels[:_DASHBOARD_LIST_LIMIT]:
             ips = [
                 row["ip"]
                 for row in conn.execute(
@@ -573,63 +614,72 @@ def top_lists(hours: int, limit: int) -> list[dict[str, Any]]:
                     (item["domain"],),
                 ).fetchall()
             ]
-            items.append(
-                {
-                    **item,
-                    "ips": ips,
-                    "ip_count": len(ips),
-                }
-            )
-    return items
+            list_items.append({**item, "ips": ips, "ip_count": len(ips)})
+
+    return {
+        "summary": {
+            "flows": {
+                "records": records,
+                "hits": hits,
+                "packets": packets,
+                "octets": octets,
+                "unique_src_ips": len(src_ips),
+                "unique_dst_ips": len(dst_ips),
+            },
+            "devices": {
+                "known": len(known_ips),
+                "active": len(local_ips & known_ips),
+                "active_ips": len(local_ips),
+            },
+        },
+        "devices": device_items,
+        "lists": list_items,
+        "timeseries": [points[key] for key in sorted(points)],
+    }
+
+
+def dashboard(hours: int, bucket: str = "hour") -> dict[str, Any]:
+    """Return all dashboard blocks, sharing one calculation across requests.
+
+    The sidebar fetches four endpoints at once. Without single-flight each
+    thread rebuilt the same aggregates, multiplying both CPU time and SQLite
+    pressure. Results are cached briefly so the 60-second auto-refresh also
+    reuses a single pass.
+    """
+    key = (str(settings.db_path), hours, bucket)
+    cached = _dashboard_cache.get(key)
+    if cached is not None and cached[0] > time.monotonic():
+        _dashboard_cache.move_to_end(key)
+        return cached[1]
+
+    with _build_lock:
+        cached = _dashboard_cache.get(key)
+        if cached is not None and cached[0] > time.monotonic():
+            _dashboard_cache.move_to_end(key)
+            return cached[1]
+        data = _build_dashboard(hours, bucket)
+        with _dashboard_lock:
+            _dashboard_cache[key] = (time.monotonic() + _DASHBOARD_TTL_SECONDS, data)
+            _dashboard_cache.move_to_end(key)
+            while len(_dashboard_cache) > _DASHBOARD_MAX_ENTRIES:
+                _dashboard_cache.popitem(last=False)
+        return data
+
+
+def summary(hours: int) -> dict[str, Any]:
+    return dashboard(hours)["summary"]
+
+
+def top_devices(hours: int, limit: int) -> list[dict[str, Any]]:
+    return dashboard(hours)["devices"][:limit]
+
+
+def top_lists(hours: int, limit: int) -> list[dict[str, Any]]:
+    return dashboard(hours)["lists"][:limit]
 
 
 def timeseries(hours: int, bucket: str) -> list[dict[str, Any]]:
-    cutoff = _window(hours)["from"]
-    with get_conn() as conn:
-        rows = conn.execute(
-            """
-            SELECT src_ip, dst_ip, flows, packets, octets, bucket_start
-              FROM flow_stats
-             WHERE bucket_start >= ?
-            """,
-            (cutoff,),
-        ).fetchall()
-        known_ips = {
-            row["ip"]
-            for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
-        }
-        lookup = _label_lookup(_label_index(conn))
-
-    device_counts: dict[str, set[str]] = defaultdict(set)
-    points: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        src_labels = lookup(row["src_ip"])
-        dst_labels = lookup(row["dst_ip"])
-        if not src_labels and not dst_labels:
-            continue
-        ts = row["bucket_start"]
-        key = ts[:13] + ":00:00+00:00" if bucket == "hour" else ts
-        point = points.setdefault(
-            key, {"ts": key, "flows": 0, "packets": 0, "octets": 0, "devices": 0}
-        )
-        point["flows"] += row["flows"]
-        point["packets"] += row["packets"]
-        point["octets"] += row["octets"]
-        for ip in (row["src_ip"], row["dst_ip"]):
-            if _is_local_ip(ip, known_ips):
-                device_counts[key].add(ip)
-        point["devices"] = max(point["devices"], len(device_counts[key]))
-
-    if bucket == "hour":
-        start = _now().replace(minute=0, second=0, microsecond=0) - timedelta(
-            hours=hours - 1
-        )
-        for offset in range(hours):
-            key = _iso(start + timedelta(hours=offset))
-            points.setdefault(
-                key, {"ts": key, "flows": 0, "packets": 0, "octets": 0, "devices": 0}
-            )
-    return [points[key] for key in sorted(points)]
+    return dashboard(hours, bucket)["timeseries"]
 
 
 def prune_all() -> dict[str, Any]:

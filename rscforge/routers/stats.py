@@ -36,7 +36,7 @@ def _netflow_status(request: Request) -> dict[str, Any]:
 
 @router.get("/summary")
 def summary(request: Request, hours: int = Query(24, ge=1, le=168)) -> dict[str, Any]:
-    data = repository.summary(hours)
+    data = repository.dashboard(hours)["summary"]
     return {
         "window": _window(hours),
         **data,
@@ -53,7 +53,7 @@ def devices(
 ) -> dict[str, Any]:
     return {
         "window": _window(hours),
-        "items": repository.top_devices(hours, limit),
+        "items": repository.dashboard(hours)["devices"][:limit],
     }
 
 
@@ -64,7 +64,7 @@ def lists(
 ) -> dict[str, Any]:
     return {
         "window": _window(hours),
-        "items": repository.top_lists(hours, limit),
+        "items": repository.dashboard(hours)["lists"][:limit],
     }
 
 
@@ -76,5 +76,5 @@ def timeseries(
     return {
         "window": _window(hours),
         "bucket": bucket,
-        "points": repository.timeseries(hours, bucket),
+        "points": repository.dashboard(hours, bucket)["timeseries"],
     }
