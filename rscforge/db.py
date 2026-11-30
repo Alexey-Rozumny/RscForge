@@ -63,7 +63,9 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(settings.db_path, check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
+    # sqlite3's ``timeout`` already sets this to 30s; keep the explicit pragma
+    # in sync so a writer never fails while the dashboard is aggregating.
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
