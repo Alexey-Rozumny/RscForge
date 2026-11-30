@@ -57,7 +57,7 @@ async def resolve_domain(
             )
     except (TemporaryDnsError, asyncio.TimeoutError) as exc:
         reason = str(exc) or "таймаут"
-        if cached is not None:
+        if cached is not None and cached[1]:
             logger.warning(
                 "DNS %s: %s — использую устаревший кэш (%s адресов)",
                 domain,
@@ -65,8 +65,10 @@ async def resolve_domain(
                 len(cached[1]),
             )
             return cached[1]
-        logger.warning("DNS %s: %s — домен пропущен", domain, reason)
-        addresses = ()
+        # Temporary failure must not be cached as an empty result: otherwise
+        # one DNS outage hides the domain for the whole cache TTL.
+        logger.warning("DNS %s: %s — повторю при следующем экспорте", domain, reason)
+        return ()
 
     _cache[domain] = (time.monotonic() + settings.dns_cache_ttl, addresses)
     return addresses
