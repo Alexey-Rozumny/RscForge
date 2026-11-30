@@ -31,17 +31,31 @@
     return `${size >= 10 || index === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[index]}`;
   }
 
-  async function request(path) {
-    const response = await fetch(path);
-    const contentType = response.headers.get("content-type") || "";
-    const data = contentType.includes("application/json")
-      ? await response.json()
-      : await response.text();
-    if (!response.ok) {
-      const message = data && data.detail !== undefined ? data.detail : data;
-      throw new Error(message || `HTTP ${response.status}`);
+  async function request(path, timeoutMs = 20000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(path, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const contentType = response.headers.get("content-type") || "";
+      const data = contentType.includes("application/json")
+        ? await response.json()
+        : await response.text();
+      if (!response.ok) {
+        const message = data && data.detail !== undefined ? data.detail : data;
+        throw new Error(message || `HTTP ${response.status}`);
+      }
+      return data;
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        throw new Error(`Таймаут запроса: ${path}`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
-    return data;
   }
 
   function showError(error) {
@@ -217,17 +231,38 @@
 
   async function loadDashboard() {
     const query = `hours=${state.hours}`;
-    const [summaryData, devicesData, listsData, timeseriesData] = await Promise.all([
+    const [summary, devices, lists, timeseries] = await Promise.allSettled([
       request(`/api/stats/summary?${query}`),
       request(`/api/stats/devices?${query}&limit=20`),
       request(`/api/stats/lists?${query}&limit=20`),
       request(`/api/stats/timeseries?${query}&bucket=${state.bucket}`),
     ]);
-    renderStatus(summaryData);
-    renderCards(summaryData);
-    renderDevices(devicesData);
-    renderLists(listsData);
-    renderTimeseries(timeseriesData);
+
+    const errors = [];
+    if (summary.status === "fulfilled") {
+      renderStatus(summary.value);
+      renderCards(summary.value);
+    } else {
+      errors.push(summary.reason);
+    }
+    if (devices.status === "fulfilled") {
+      renderDevices(devices.value);
+    } else {
+      errors.push(devices.reason);
+    }
+    if (lists.status === "fulfilled") {
+      renderLists(lists.value);
+    } else {
+      errors.push(lists.reason);
+    }
+    if (timeseries.status === "fulfilled") {
+      renderTimeseries(timeseries.value);
+    } else {
+      errors.push(timeseries.reason);
+    }
+    if (errors.length) {
+      showError(errors[0]);
+    }
   }
 
   function stopAutoRefresh() {

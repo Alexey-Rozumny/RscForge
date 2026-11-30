@@ -3,7 +3,7 @@ from __future__ import annotations
 import ipaddress
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from ..config import settings
 from ..db import get_conn
@@ -224,7 +224,44 @@ def replace_reverse_map(
     }
 
 
-def _label_index(conn: Any) -> tuple[dict[str, set[str]], list[tuple[Any, str]]]:
+class _LabelIndex:
+    """Exact-IP map plus a binary prefix trie for CIDR labels."""
+
+    __slots__ = ("exact", "tries")
+
+    def __init__(
+        self,
+        exact: dict[str, set[str]],
+        networks: Sequence[tuple[Any, str]],
+    ) -> None:
+        self.exact = exact
+        self.tries: dict[int, dict[Any, Any]] = {4: {}, 6: {}}
+        for network, label in networks:
+            node = self.tries[network.version]
+            value = int(network.network_address)
+            for shift in range(network.max_prefixlen - 1, -1, -1):
+                if shift < network.max_prefixlen - network.prefixlen:
+                    break
+                node = node.setdefault((value >> shift) & 1, {})
+            node.setdefault("labels", set()).add(label)
+
+    def labels_for(self, ip: str) -> set[str]:
+        labels = set(self.exact.get(ip, set()))
+        try:
+            address = ipaddress.ip_address(ip)
+        except ValueError:
+            return labels
+        node = self.tries[address.version]
+        value = int(address)
+        for shift in range(address.max_prefixlen - 1, -1, -1):
+            node = node.get((value >> shift) & 1)
+            if node is None:
+                break
+            labels.update(node.get("labels", ()))
+        return labels
+
+
+def _label_index(conn: Any) -> _LabelIndex:
     exact: dict[str, set[str]] = defaultdict(set)
     networks: list[tuple[Any, str]] = []
     for row in conn.execute("SELECT ip, domain FROM ip_domain_map").fetchall():
@@ -236,20 +273,26 @@ def _label_index(conn: Any) -> tuple[dict[str, set[str]], list[tuple[Any, str]]]
                 exact[address].add(label)
         except ValueError:
             continue
-    return exact, networks
+    return _LabelIndex(exact, networks)
 
 
-def _labels_for(ip: str, index: tuple[dict[str, set[str]], list[tuple[Any, str]]]) -> set[str]:
-    exact, networks = index
-    labels = set(exact.get(ip, set()))
-    try:
-        address = ipaddress.ip_address(ip)
-    except ValueError:
+def _label_lookup(index: _LabelIndex) -> Callable[[str], set[str]]:
+    """Cache label matching per request.
+
+    A 24-hour window contains many rows for the same few IPs. Without this
+    cache every row scans the full CIDR list again, which is slow for large
+    address-lists.
+    """
+    cache: dict[str, set[str]] = {}
+
+    def lookup(ip: str) -> set[str]:
+        labels = cache.get(ip)
+        if labels is None:
+            labels = index.labels_for(ip)
+            cache[ip] = labels
         return labels
-    for network, label in networks:
-        if address in network:
-            labels.add(label)
-    return labels
+
+    return lookup
 
 
 def _normalize_mac(value: str | None) -> str | None:
@@ -343,7 +386,7 @@ def summary(hours: int) -> dict[str, Any]:
             row["ip"]
             for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
         }
-        index = _label_index(conn)
+        lookup = _label_lookup(_label_index(conn))
 
     records = 0
     hits = 0
@@ -353,8 +396,8 @@ def summary(hours: int) -> dict[str, Any]:
     dst_ips: set[str] = set()
     local_ips: set[str] = set()
     for row in flow_rows:
-        src_labels = _labels_for(row["src_ip"], index)
-        dst_labels = _labels_for(row["dst_ip"], index)
+        src_labels = lookup(row["src_ip"])
+        dst_labels = lookup(row["dst_ip"])
         if not src_labels and not dst_labels:
             continue
         records += 1
@@ -400,13 +443,13 @@ def _device_identity(conn: Any, ip: str) -> dict[str, Any]:
 
 
 def _label_totals(
-    rows: Sequence[Mapping[str, Any]], index: tuple[dict[str, set[str]], list[tuple[Any, str]]]
+    rows: Sequence[Mapping[str, Any]], lookup: Callable[[str], set[str]]
 ) -> list[dict[str, Any]]:
     totals: dict[str, dict[str, Any]] = {}
     for row in rows:
         labels: set[str] = set()
         for endpoint in (row["src_ip"], row["dst_ip"]):
-            labels.update(_labels_for(endpoint, index))
+            labels.update(lookup(endpoint))
         for label in labels:
             item = totals.setdefault(
                 label,
@@ -442,12 +485,12 @@ def top_devices(hours: int, limit: int) -> list[dict[str, Any]]:
             row["ip"]
             for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
         }
-        index = _label_index(conn)
+        lookup = _label_lookup(_label_index(conn))
 
     devices: dict[str, dict[str, Any]] = {}
     for row in rows:
-        src_labels = _labels_for(row["src_ip"], index)
-        dst_labels = _labels_for(row["dst_ip"], index)
+        src_labels = lookup(row["src_ip"])
+        dst_labels = lookup(row["dst_ip"])
         labels = src_labels | dst_labels
         if not labels:
             continue
@@ -519,8 +562,8 @@ def top_lists(hours: int, limit: int) -> list[dict[str, Any]]:
             """,
             (cutoff,),
         ).fetchall()
-        index = _label_index(conn)
-        top = _label_totals(rows, index)[:limit]
+        lookup = _label_lookup(_label_index(conn))
+        top = _label_totals(rows, lookup)[:limit]
         items: list[dict[str, Any]] = []
         for item in top:
             ips = [
@@ -555,13 +598,13 @@ def timeseries(hours: int, bucket: str) -> list[dict[str, Any]]:
             row["ip"]
             for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
         }
-        index = _label_index(conn)
+        lookup = _label_lookup(_label_index(conn))
 
     device_counts: dict[str, set[str]] = defaultdict(set)
     points: dict[str, dict[str, Any]] = {}
     for row in rows:
-        src_labels = _labels_for(row["src_ip"], index)
-        dst_labels = _labels_for(row["dst_ip"], index)
+        src_labels = lookup(row["src_ip"])
+        dst_labels = lookup(row["dst_ip"])
         if not src_labels and not dst_labels:
             continue
         ts = row["bucket_start"]
