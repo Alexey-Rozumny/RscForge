@@ -11,6 +11,7 @@ from .. import repositories as repo
 from ..config import settings
 from ..schemas import SourceCreate, SourceUpdate
 from ..services import refresh_all, refresh_source
+from ..text_export import txt_response
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 
@@ -92,6 +93,19 @@ def delete_source(source_id: int) -> Response:
         Path(source["stored_path"]).unlink(missing_ok=True)
     repo.delete_source(source_id)
     return Response(status_code=204)
+
+
+@router.get("/{source_id}/download")
+@router.get("/{source_id}/export.txt", include_in_schema=False)
+@router.get("/{source_id}/export", include_in_schema=False)
+def download_source(source_id: int, enabled: bool | None = None) -> Response:
+    """Download all saved entries of a source as a plain TXT list."""
+    source = repo.get_source(source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Источник не найден")
+    values = repo.source_values(source_id, enabled=enabled)
+    assert values is not None
+    return txt_response(values, f"{source['name']}.txt")
 
 
 @router.post("/{source_id}/refresh")

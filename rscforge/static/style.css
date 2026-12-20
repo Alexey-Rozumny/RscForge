@@ -207,7 +207,8 @@ th {
 tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
 td.check, th.check { width: 34px; }
 td.actions { white-space: nowrap; text-align: right; }
-td.actions button { padding: 5px 9px; font-size: 12px; margin-left: 4px; }
+td.actions button, td.actions .button { padding: 5px 9px; font-size: 12px; margin-left: 4px; }
+.card-head .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .badge {
   display: inline-block;

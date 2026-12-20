@@ -171,6 +171,8 @@
           </td>
           <td class="actions">
             <button class="ghost" type="button" data-action="refresh" data-id="${source.id}">Обновить</button>
+            <a class="button ghost" href="/api/sources/${source.id}/download"
+              title="Скачать список в TXT">TXT</a>
             <button class="ghost" type="button" data-action="toggle" data-id="${source.id}">${source.enabled ? "Выкл" : "Вкл"}</button>
             <button class="danger" type="button" data-action="delete" data-id="${source.id}">Удалить</button>
           </td>
@@ -316,6 +318,9 @@
     if (state.filters.enabled !== "") {
       params.set("enabled", state.filters.enabled === "1" ? "true" : "false");
     }
+    const downloadQuery = params.toString();
+    $("#entries-download").href =
+      `/api/entries/export.txt${downloadQuery ? `?${downloadQuery}` : ""}`;
     params.set("limit", String(state.entries.limit));
     params.set("offset", String(state.entries.offset));
 
@@ -588,7 +593,20 @@
   });
 
   async function loadPreview() {
-    const data = await api("/api/export/preview");
+    $("#export-stats").textContent = "Считаем адреса и разрешаем домены…";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    let data;
+    try {
+      data = await api("/api/export/preview", { signal: controller.signal });
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        throw new Error("Экспорт не ответил за 60 секунд");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
     $("#export-preview").textContent = data.content;
 
     const stats = data.stats;
@@ -617,7 +635,6 @@
   async function init() {
     try {
       await Promise.all([loadSources(), loadEntries(), loadSettings()]);
-      await loadPreview();
     } catch (error) {
       errorToast(error);
     }
