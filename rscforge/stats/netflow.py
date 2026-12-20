@@ -170,6 +170,7 @@ class NetFlowListener:
         self._transport: asyncio.BaseTransport | None = None
         self._worker: asyncio.Task | None = None
         self._stopping = False
+        self._last_prune_at = 0.0
         self._last_received_at: str | None = None
         self._last_error: str | None = None
         self._counters = {
@@ -293,7 +294,12 @@ class NetFlowListener:
         try:
             stored = await asyncio.to_thread(self._sink, records)
             self._counters["records_stored"] += stored
-            await asyncio.to_thread(repository.prune)
+            # Retention pruning is a write transaction; once a minute is plenty
+            # and avoids extra lock churn on top of every NetFlow flush.
+            now_mono = time.monotonic()
+            if now_mono - self._last_prune_at >= 60:
+                await asyncio.to_thread(repository.prune)
+                self._last_prune_at = now_mono
         except Exception as exc:
             self._last_error = str(exc)
             logger.exception("Не удалось сохранить NetFlow-записи")

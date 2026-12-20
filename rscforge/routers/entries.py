@@ -8,6 +8,7 @@ from .. import repositories as repo
 from ..mikrotik import MikroTikError
 from ..parsers import parse_text, parse_value
 from ..schemas import BulkEntries, EntryCreate, EntryUpdate
+from ..text_export import txt_response
 
 router = APIRouter(prefix="/api/entries", tags=["entries"])
 
@@ -35,6 +36,22 @@ def list_entries(
 @router.get("/stats")
 def stats() -> dict:
     return repo.entry_stats()
+
+
+@router.get("/export.txt")
+@router.get("/export", include_in_schema=False)
+@router.get("/download", include_in_schema=False)
+def export_txt(
+    search: str | None = None,
+    kind: str | None = None,
+    source: str | None = None,
+    enabled: bool | None = None,
+) -> Response:
+    """Download matching entries back as a plain TXT list."""
+    values = repo.entry_values(
+        search=search, kind=kind, source=source, enabled=enabled
+    )
+    return txt_response(values, "entries.txt")
 
 
 @router.post("", status_code=201)

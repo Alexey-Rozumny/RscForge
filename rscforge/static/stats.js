@@ -3,7 +3,7 @@
 
   const $ = (selector, root = document) => root.querySelector(selector);
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const state = { hours: 24, bucket: "hour", timer: null, active: false };
+  const state = { hours: 24, bucket: "hour", timer: null, active: false, loading: false };
 
   function escapeHtml(value) {
     return String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -31,7 +31,7 @@
     return `${size >= 10 || index === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[index]}`;
   }
 
-  async function request(path, timeoutMs = 20000) {
+  async function request(path, timeoutMs = 30000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -230,38 +230,44 @@
   }
 
   async function loadDashboard() {
+    if (state.loading) return;
+    state.loading = true;
     const query = `hours=${state.hours}`;
-    const [summary, devices, lists, timeseries] = await Promise.allSettled([
-      request(`/api/stats/summary?${query}`),
-      request(`/api/stats/devices?${query}&limit=20`),
-      request(`/api/stats/lists?${query}&limit=20`),
-      request(`/api/stats/timeseries?${query}&bucket=${state.bucket}`),
-    ]);
+    try {
+      const [summary, devices, lists, timeseries] = await Promise.allSettled([
+        request(`/api/stats/summary?${query}`),
+        request(`/api/stats/devices?${query}&limit=20`),
+        request(`/api/stats/lists?${query}&limit=20`),
+        request(`/api/stats/timeseries?${query}&bucket=${state.bucket}`),
+      ]);
 
-    const errors = [];
-    if (summary.status === "fulfilled") {
-      renderStatus(summary.value);
-      renderCards(summary.value);
-    } else {
-      errors.push(summary.reason);
-    }
-    if (devices.status === "fulfilled") {
-      renderDevices(devices.value);
-    } else {
-      errors.push(devices.reason);
-    }
-    if (lists.status === "fulfilled") {
-      renderLists(lists.value);
-    } else {
-      errors.push(lists.reason);
-    }
-    if (timeseries.status === "fulfilled") {
-      renderTimeseries(timeseries.value);
-    } else {
-      errors.push(timeseries.reason);
-    }
-    if (errors.length) {
-      showError(errors[0]);
+      const errors = [];
+      if (summary.status === "fulfilled") {
+        renderStatus(summary.value);
+        renderCards(summary.value);
+      } else {
+        errors.push(summary.reason);
+      }
+      if (devices.status === "fulfilled") {
+        renderDevices(devices.value);
+      } else {
+        errors.push(devices.reason);
+      }
+      if (lists.status === "fulfilled") {
+        renderLists(lists.value);
+      } else {
+        errors.push(lists.reason);
+      }
+      if (timeseries.status === "fulfilled") {
+        renderTimeseries(timeseries.value);
+      } else {
+        errors.push(timeseries.reason);
+      }
+      if (errors.length) {
+        showError(errors[0]);
+      }
+    } finally {
+      state.loading = false;
     }
   }
 
