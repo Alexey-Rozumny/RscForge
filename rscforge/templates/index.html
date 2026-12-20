@@ -142,7 +142,11 @@
             <button id="bulk-disable" class="ghost" type="button" disabled>Выключить</button>
             <button id="bulk-delete" class="danger" type="button" disabled>Удалить</button>
           </div>
-          <span id="entries-count" class="muted"></span>
+          <div class="actions">
+            <a id="entries-download" class="button ghost" href="/api/entries/export.txt"
+              title="Скачать записи в TXT">Скачать TXT</a>
+            <span id="entries-count" class="muted"></span>
+          </div>
         </div>
 
         <div class="table-wrap">
@@ -244,6 +248,8 @@
           <div class="actions">
             <button id="preview-btn" class="ghost" type="button">Обновить</button>
             <a id="download-link" class="button primary" href="/api/export/download">Скачать .rsc</a>
+            <a id="download-txt-link" class="button ghost" href="/api/export.txt"
+              title="Скачать исходный список записей в TXT">Скачать TXT</a>
           </div>
         </div>
         <div id="export-stats" class="muted small"></div>

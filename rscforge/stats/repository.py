@@ -5,6 +5,7 @@ import threading
 import time
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
 
 from ..config import settings
@@ -65,6 +66,17 @@ _LOCAL_IPV4 = tuple(
 )
 
 
+@lru_cache(maxsize=65536)
+def _is_local_network(ip: str) -> bool:
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if address.version == 6:
+        return address.is_loopback or address.is_link_local or address.is_private
+    return any(address in network for network in _LOCAL_IPV4)
+
+
 def _is_local_ip(ip: str, known_ips: set[str]) -> bool:
     """Only LAN-local addresses are shown as devices.
 
@@ -74,13 +86,7 @@ def _is_local_ip(ip: str, known_ips: set[str]) -> bool:
     """
     if ip in known_ips:
         return True
-    try:
-        address = ipaddress.ip_address(ip)
-    except ValueError:
-        return False
-    if address.version == 6:
-        return address.is_loopback or address.is_link_local or address.is_private
-    return any(address in network for network in _LOCAL_IPV4)
+    return _is_local_network(ip)
 
 
 def store_flows(records: Sequence["FlowRecord"]) -> int:
@@ -247,12 +253,12 @@ class _LabelIndex:
                 node = node.setdefault((value >> shift) & 1, {})
             node.setdefault("labels", set()).add(label)
 
-    def labels_for(self, ip: str) -> set[str]:
-        labels = set(self.exact.get(ip, set()))
+    def labels_for(self, ip: str) -> frozenset[str]:
+        labels = set(self.exact.get(ip, ()))
         try:
             address = ipaddress.ip_address(ip)
         except ValueError:
-            return labels
+            return frozenset(labels)
         node = self.tries[address.version]
         value = int(address)
         for shift in range(address.max_prefixlen - 1, -1, -1):
@@ -260,7 +266,7 @@ class _LabelIndex:
             if node is None:
                 break
             labels.update(node.get("labels", ()))
-        return labels
+        return frozenset(labels)
 
 
 def _label_index(conn: Any) -> _LabelIndex:
@@ -320,16 +326,16 @@ def _cached_label_index(conn: Any) -> _LabelIndex:
         return _index_cache
 
 
-def _label_lookup(index: _LabelIndex) -> Callable[[str], set[str]]:
+def _label_lookup(index: _LabelIndex) -> Callable[[str], frozenset[str]]:
     """Cache label matching per request.
 
     A 24-hour window contains many rows for the same few IPs. Without this
     cache every row scans the full CIDR list again, which is slow for large
     address-lists.
     """
-    cache: dict[str, set[str]] = {}
+    cache: dict[str, frozenset[str]] = {}
 
-    def lookup(ip: str) -> set[str]:
+    def lookup(ip: str) -> frozenset[str]:
         labels = cache.get(ip)
         if labels is None:
             labels = index.labels_for(ip)
@@ -441,7 +447,12 @@ def _build_dashboard(hours: int, bucket: str) -> dict[str, Any]:
     The four API blocks used to run the same full scan and the same label
     matching independently. On a busy NetFlow database that meant four
     multi-second CPU-bound requests competing for the GIL, which produced the
-    client-side timeouts. One pass keeps the work linear.
+    client-side timeouts.
+
+    Rows are first aggregated in SQL by time bucket and IP pair (ports and
+    protocols are irrelevant for the dashboard), and only endpoints that match
+    the address-list map are fetched into Python. That keeps a 24-hour window
+    with millions of NetFlow rows fast.
     """
     cutoff = _window(hours)["from"]
 
@@ -474,87 +485,131 @@ def _build_dashboard(hours: int, bucket: str) -> dict[str, Any]:
         devices: dict[str, dict[str, Any]] = {}
         label_totals: dict[str, dict[str, Any]] = {}
 
-        rows = conn.execute(
+        endpoints = conn.execute(
             """
-            SELECT bucket_start, src_ip, dst_ip, flows, packets, octets
-              FROM flow_stats
-             WHERE bucket_start >= ?
+            SELECT ip FROM (
+                SELECT DISTINCT src_ip AS ip
+                  FROM flow_stats
+                 WHERE bucket_start >= ?
+                UNION
+                SELECT DISTINCT dst_ip AS ip
+                  FROM flow_stats
+                 WHERE bucket_start >= ?
+            )
             """,
-            (cutoff,),
-        )
-        for bucket_start, src, dst, flow_count, packet_count, octet_count in rows:
-            src_labels = lookup(src)
-            dst_labels = lookup(dst)
-            if not src_labels and not dst_labels:
-                continue
-            labels = src_labels | dst_labels
+            (cutoff, cutoff),
+        ).fetchall()
+        matched_ips = [row["ip"] for row in endpoints if lookup(row["ip"])]
 
-            records += 1
-            hits += flow_count
-            packets += packet_count
-            octets += octet_count
-            src_ips.add(src)
-            dst_ips.add(dst)
-
+        if matched_ips:
+            conn.execute("CREATE TEMP TABLE matched_ips(ip TEXT PRIMARY KEY)")
+            conn.executemany(
+                "INSERT INTO matched_ips(ip) VALUES (?)",
+                [(ip,) for ip in matched_ips],
+            )
             if bucket == "hour":
-                key = bucket_start[:13] + ":00:00+00:00"
+                bucket_expr = "substr(bucket_start, 1, 13)"
             else:
-                key = bucket_start
-            point = points.get(key)
-            if point is None:
-                point = points[key] = {
-                    "ts": key,
-                    "flows": 0,
-                    "packets": 0,
-                    "octets": 0,
-                    "devices": 0,
-                }
-            point["flows"] += flow_count
-            point["packets"] += packet_count
-            point["octets"] += octet_count
-
-            for ip in {src, dst}:
-                if not is_local(ip):
+                bucket_expr = "bucket_start"
+            rows = conn.execute(
+                f"""
+                SELECT {bucket_expr} AS bucket_key,
+                       src_ip, dst_ip,
+                       SUM(flows) AS flows,
+                       SUM(packets) AS packets,
+                       SUM(octets) AS octets,
+                       COUNT(*) AS row_count,
+                       MAX(bucket_start) AS last_bucket
+                  FROM flow_stats
+                 WHERE bucket_start >= ?
+                   AND (
+                       src_ip IN (SELECT ip FROM matched_ips)
+                       OR dst_ip IN (SELECT ip FROM matched_ips)
+                   )
+                 GROUP BY {bucket_expr}, src_ip, dst_ip
+                """,
+                (cutoff,),
+            )
+            for row in rows:
+                src = row["src_ip"]
+                dst = row["dst_ip"]
+                src_labels = lookup(src)
+                dst_labels = lookup(dst)
+                if not src_labels and not dst_labels:
                     continue
-                local_ips.add(ip)
-                device_counts[key].add(ip)
+                labels = src_labels | dst_labels
+                flow_count = row["flows"]
+                packet_count = row["packets"]
+                octet_count = row["octets"]
+                last_bucket = row["last_bucket"]
 
-                item = devices.get(ip)
-                if item is None:
-                    item = devices[ip] = {
-                        "ip": ip,
+                records += row["row_count"]
+                hits += flow_count
+                packets += packet_count
+                octets += octet_count
+                src_ips.add(src)
+                dst_ips.add(dst)
+
+                bucket_key = row["bucket_key"]
+                if bucket == "hour":
+                    key = bucket_key + ":00:00+00:00"
+                else:
+                    key = bucket_key
+                point = points.get(key)
+                if point is None:
+                    point = points[key] = {
+                        "ts": key,
                         "flows": 0,
                         "packets": 0,
                         "octets": 0,
-                        "last_seen_at": bucket_start,
-                        "labels": defaultdict(lambda: [0, 0, 0]),
+                        "devices": 0,
                     }
-                item["flows"] += flow_count
-                item["packets"] += packet_count
-                item["octets"] += octet_count
-                if bucket_start > item["last_seen_at"]:
-                    item["last_seen_at"] = bucket_start
+                point["flows"] += flow_count
+                point["packets"] += packet_count
+                point["octets"] += octet_count
+
+                for ip in {src, dst}:
+                    if not is_local(ip):
+                        continue
+                    local_ips.add(ip)
+                    device_counts[key].add(ip)
+
+                    item = devices.get(ip)
+                    if item is None:
+                        item = devices[ip] = {
+                            "ip": ip,
+                            "flows": 0,
+                            "packets": 0,
+                            "octets": 0,
+                            "last_seen_at": last_bucket,
+                            "labels": defaultdict(lambda: [0, 0, 0]),
+                        }
+                    item["flows"] += flow_count
+                    item["packets"] += packet_count
+                    item["octets"] += octet_count
+                    if last_bucket > item["last_seen_at"]:
+                        item["last_seen_at"] = last_bucket
+                    for label in labels:
+                        totals = item["labels"][label]
+                        totals[0] += flow_count
+                        totals[1] += packet_count
+                        totals[2] += octet_count
+
                 for label in labels:
-                    totals = item["labels"][label]
-                    totals[0] += flow_count
-                    totals[1] += packet_count
-                    totals[2] += octet_count
-
-            for label in labels:
-                item = label_totals.get(label)
-                if item is None:
-                    item = label_totals[label] = {
-                        "domain": label,
-                        "flows": 0,
-                        "packets": 0,
-                        "octets": 0,
-                        "last_seen_at": bucket_start,
-                    }
-                item["flows"] += flow_count
-                item["packets"] += packet_count
-                item["octets"] += octet_count
-                if bucket_start > item["last_seen_at"]:
-                    item["last_seen_at"] = bucket_start
+                    item = label_totals.get(label)
+                    if item is None:
+                        item = label_totals[label] = {
+                            "domain": label,
+                            "flows": 0,
+                            "packets": 0,
+                            "octets": 0,
+                            "last_seen_at": last_bucket,
+                        }
+                    item["flows"] += flow_count
+                    item["packets"] += packet_count
+                    item["octets"] += octet_count
+                    if last_bucket > item["last_seen_at"]:
+                        item["last_seen_at"] = last_bucket
 
         for key, ips in device_counts.items():
             points[key]["devices"] = len(ips)
@@ -647,16 +702,18 @@ def dashboard(hours: int, bucket: str = "hour") -> dict[str, Any]:
     reuses a single pass.
     """
     key = (str(settings.db_path), hours, bucket)
-    cached = _dashboard_cache.get(key)
-    if cached is not None and cached[0] > time.monotonic():
-        _dashboard_cache.move_to_end(key)
-        return cached[1]
-
-    with _build_lock:
+    with _dashboard_lock:
         cached = _dashboard_cache.get(key)
         if cached is not None and cached[0] > time.monotonic():
             _dashboard_cache.move_to_end(key)
             return cached[1]
+
+    with _build_lock:
+        with _dashboard_lock:
+            cached = _dashboard_cache.get(key)
+            if cached is not None and cached[0] > time.monotonic():
+                _dashboard_cache.move_to_end(key)
+                return cached[1]
         data = _build_dashboard(hours, bucket)
         with _dashboard_lock:
             _dashboard_cache[key] = (time.monotonic() + _DASHBOARD_TTL_SECONDS, data)

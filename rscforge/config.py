@@ -20,6 +20,7 @@ class AppSettings:
     max_upload_bytes: int
     dns_cache_ttl: float
     dns_timeout: float
+    dns_total_timeout: float
     dns_concurrency: int
     mikrotik_host: str
     mikrotik_port: int
@@ -65,6 +66,9 @@ def load_settings() -> AppSettings:
         ),
         dns_cache_ttl=float(os.getenv("RSCFORGE_DNS_CACHE_TTL", "600")),
         dns_timeout=float(os.getenv("RSCFORGE_DNS_TIMEOUT", "5")),
+        dns_total_timeout=max(
+            1.0, float(os.getenv("RSCFORGE_DNS_TOTAL_TIMEOUT", "20"))
+        ),
         dns_concurrency=max(1, int(os.getenv("RSCFORGE_DNS_CONCURRENCY", "32"))),
         mikrotik_host=os.getenv("RSCFORGE_MIKROTIK_HOST", "").strip(),
         mikrotik_port=int(os.getenv("RSCFORGE_MIKROTIK_PORT", "8728")),

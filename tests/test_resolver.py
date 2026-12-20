@@ -63,6 +63,23 @@ def test_temporary_failure_keeps_stale_cache(monkeypatch) -> None:
     assert asyncio.run(resolver.resolve_domain("stale.example")) == ("9.9.9.9",)
 
 
+def test_temporary_failure_without_cache_is_not_cached(monkeypatch) -> None:
+    _reset_cache()
+    calls: list[str] = []
+
+    def flaky(host, port, family=0, type=0):
+        calls.append(host)
+        if len(calls) == 1:
+            raise socket.gaierror(socket.EAI_AGAIN, "temporary failure")
+        return _infos("1.2.3.4")
+
+    monkeypatch.setattr(socket, "getaddrinfo", flaky)
+
+    assert asyncio.run(resolver.resolve_domain("flaky.example")) == ()
+    assert asyncio.run(resolver.resolve_domain("flaky.example")) == ("1.2.3.4",)
+    assert calls == ["flaky.example", "flaky.example"]
+
+
 def test_unknown_domain_is_negative_cached(monkeypatch) -> None:
     _reset_cache()
 

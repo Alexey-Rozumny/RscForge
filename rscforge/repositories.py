@@ -127,15 +127,13 @@ def record_fetch(source_id: int, *, status: str | None, error: str | None) -> No
 # ---------------------------------------------------------------------------
 
 
-def list_entries(
+def _entries_filter(
     *,
     search: str | None = None,
     kind: str | None = None,
     source: str | None = None,
     enabled: bool | None = None,
-    limit: int = 100,
-    offset: int = 0,
-) -> tuple[list[dict], int]:
+) -> tuple[str, list[Any]] | None:
     where: list[str] = []
     params: list[Any] = []
 
@@ -151,7 +149,7 @@ def list_entries(
         try:
             source_id = int(source)
         except (TypeError, ValueError):
-            return [], 0
+            return None
         where.append("e.source_id = ?")
         params.append(source_id)
     if enabled is not None:
@@ -159,6 +157,24 @@ def list_entries(
         params.append(int(enabled))
 
     where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+    return where_sql, params
+
+
+def list_entries(
+    *,
+    search: str | None = None,
+    kind: str | None = None,
+    source: str | None = None,
+    enabled: bool | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> tuple[list[dict], int]:
+    filtered = _entries_filter(
+        search=search, kind=kind, source=source, enabled=enabled
+    )
+    if filtered is None:
+        return [], 0
+    where_sql, params = filtered
 
     with get_conn() as conn:
         total = int(
@@ -178,6 +194,51 @@ def list_entries(
             [*params, limit, offset],
         ).fetchall()
     return [dict(row) for row in rows], total
+
+
+def entry_values(
+    *,
+    search: str | None = None,
+    kind: str | None = None,
+    source: str | None = None,
+    enabled: bool | None = None,
+) -> list[str]:
+    """Return matching entry values for plain-text export."""
+    filtered = _entries_filter(
+        search=search, kind=kind, source=source, enabled=enabled
+    )
+    if filtered is None:
+        return []
+    where_sql, params = filtered
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT e.normalized
+              FROM entries e
+              {where_sql}
+             ORDER BY e.kind, e.normalized
+            """,
+            params,
+        ).fetchall()
+    return [row["normalized"] for row in rows]
+
+
+def source_values(source_id: int, *, enabled: bool | None = None) -> list[str] | None:
+    """Return all saved values of a source for backup/download as TXT."""
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM sources WHERE id = ?", (source_id,)
+        ).fetchone()
+        if exists is None:
+            return None
+        sql = "SELECT normalized FROM entries WHERE source_id = ?"
+        params: list[Any] = [source_id]
+        if enabled is not None:
+            sql += " AND enabled = ?"
+            params.append(int(enabled))
+        sql += " ORDER BY kind, normalized"
+        rows = conn.execute(sql, params).fetchall()
+    return [row["normalized"] for row in rows]
 
 
 def get_entry(entry_id: int) -> dict | None:
@@ -335,6 +396,8 @@ def export_entries() -> list[dict]:
               FROM entries e
               LEFT JOIN sources s ON s.id = e.source_id
              WHERE e.enabled = 1
+               AND (e.source_id IS NULL OR s.enabled = 1)
+             ORDER BY e.kind, e.normalized
             """
         ).fetchall()
     return [dict(row) for row in rows]
