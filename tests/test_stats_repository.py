@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import time
 
 from rscforge import db
 from rscforge.stats import repository
@@ -189,3 +191,54 @@ def test_stats_query_shapes(tmp_path, monkeypatch) -> None:
     points = repository.timeseries(24, "hour")
     assert len(points) == 24
     assert points[-1]["flows"] == 1
+
+
+def test_dashboard_shares_one_calculation(tmp_path, monkeypatch) -> None:
+    setup_db(tmp_path, monkeypatch)
+    repository.store_flows([record()])
+    repository.replace_reverse_map({"example.com": ["203.0.113.10"]})
+
+    data = repository.dashboard(24)
+    assert data["summary"] == repository.summary(24)
+    assert data["devices"] == repository.top_devices(24, 100)
+    assert data["lists"] == repository.top_lists(24, 100)
+    assert data["timeseries"] == repository.timeseries(24, "hour")
+    assert repository.top_devices(24, 1) == data["devices"][:1]
+
+
+def test_dashboard_is_invalidated_when_map_changes(tmp_path, monkeypatch) -> None:
+    setup_db(tmp_path, monkeypatch)
+    repository.store_flows([record()])
+
+    assert repository.summary(24)["flows"]["hits"] == 0
+    repository.replace_reverse_map({"example.com": ["203.0.113.10"]})
+    assert repository.summary(24)["flows"]["hits"] == 1
+
+
+def test_dashboard_builds_once_for_concurrent_requests(tmp_path, monkeypatch) -> None:
+    setup_db(tmp_path, monkeypatch)
+    repository.store_flows([record()])
+    repository.replace_reverse_map({"example.com": ["203.0.113.10"]})
+
+    calls = []
+    original = repository._build_dashboard
+
+    def counted(hours: int, bucket: str):
+        calls.append((hours, bucket))
+        time.sleep(0.05)
+        return original(hours, bucket)
+
+    monkeypatch.setattr(repository, "_build_dashboard", counted)
+    repository.invalidate_stats_cache()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(repository.summary, 24),
+            pool.submit(repository.top_devices, 24, 20),
+            pool.submit(repository.top_lists, 24, 20),
+            pool.submit(repository.timeseries, 24, "hour"),
+        ]
+        for future in futures:
+            future.result()
+
+    assert calls == [(24, "hour")]
