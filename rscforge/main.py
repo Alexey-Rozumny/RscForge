@@ -60,6 +60,14 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="RscForge", version=__version__, lifespan=lifespan)
 app.middleware("http")(auth_middleware)
 
+
+@app.middleware("http")
+async def static_no_cache(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 app.include_router(pages.router)
 app.include_router(sources.router)
 app.include_router(entries.router)

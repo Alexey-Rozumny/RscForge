@@ -95,6 +95,29 @@ def test_replace_reverse_map_replaces_stale_ips(tmp_path, monkeypatch) -> None:
     ]
 
 
+def test_reverse_map_host_routes_use_exact_lookup(tmp_path, monkeypatch) -> None:
+    setup_db(tmp_path, monkeypatch)
+    repository.replace_reverse_map(
+        {},
+        [
+            {
+                "normalized": "203.0.113.10/32",
+                "kind": "cidr",
+                "comment": "Host",
+                "source_name": None,
+            }
+        ],
+    )
+    repository.store_flows([record(dst="203.0.113.10")])
+
+    with db.get_conn() as conn:
+        assert not repository._label_index(conn).has_networks
+    data = repository.dashboard(24)
+    assert data["summary"]["flows"]["hits"] == 1
+    assert data["lists"][0]["domain"] == "Host"
+    assert data["lists"][0]["ips"] == ["203.0.113.10/32"]
+
+
 def test_reverse_map_matches_cidr_labels(tmp_path, monkeypatch) -> None:
     setup_db(tmp_path, monkeypatch)
     repository.replace_reverse_map(

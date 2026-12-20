@@ -31,7 +31,7 @@
     return `${size >= 10 || index === 0 ? size.toFixed(0) : size.toFixed(1)} ${units[index]}`;
   }
 
-  async function request(path, timeoutMs = 30000) {
+  async function request(path, timeoutMs = 60000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -265,6 +265,9 @@
       }
       if (errors.length) {
         showError(errors[0]);
+      } else {
+        const toast = $("#toast");
+        if (toast) toast.hidden = true;
       }
     } finally {
       state.loading = false;

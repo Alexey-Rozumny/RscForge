@@ -253,6 +253,10 @@ class _LabelIndex:
                 node = node.setdefault((value >> shift) & 1, {})
             node.setdefault("labels", set()).add(label)
 
+    @property
+    def has_networks(self) -> bool:
+        return bool(self.tries[4] or self.tries[6])
+
     def labels_for(self, ip: str) -> frozenset[str]:
         labels = set(self.exact.get(ip, ()))
         try:
@@ -276,7 +280,14 @@ def _label_index(conn: Any) -> _LabelIndex:
         address, label = row["ip"], row["domain"]
         try:
             if "/" in address:
-                networks.append((ipaddress.ip_network(address, strict=False), label))
+                network = ipaddress.ip_network(address, strict=False)
+                # Host routes (/32, /128) are ordinary exact-IP labels. Keeping
+                # them out of the trie avoids a 32-level walk per endpoint and
+                # lets the dashboard use the index-only exact-match query.
+                if network.prefixlen == network.max_prefixlen:
+                    exact[str(network.network_address)].add(label)
+                else:
+                    networks.append((network, label))
             else:
                 exact[address].add(label)
         except ValueError:
@@ -461,7 +472,8 @@ def _build_dashboard(hours: int, bucket: str) -> dict[str, Any]:
             row["ip"]
             for row in conn.execute("SELECT ip FROM devices WHERE ip IS NOT NULL")
         }
-        lookup = _label_lookup(_cached_label_index(conn))
+        index = _cached_label_index(conn)
+        lookup = _label_lookup(index)
 
         local_cache: dict[str, bool] = {}
 
@@ -485,27 +497,34 @@ def _build_dashboard(hours: int, bucket: str) -> dict[str, Any]:
         devices: dict[str, dict[str, Any]] = {}
         label_totals: dict[str, dict[str, Any]] = {}
 
-        endpoints = conn.execute(
-            """
-            SELECT ip FROM (
-                SELECT DISTINCT src_ip AS ip
-                  FROM flow_stats
-                 WHERE bucket_start >= ?
-                UNION
-                SELECT DISTINCT dst_ip AS ip
-                  FROM flow_stats
-                 WHERE bucket_start >= ?
-            )
-            """,
-            (cutoff, cutoff),
-        ).fetchall()
-        matched_ips = [row["ip"] for row in endpoints if lookup(row["ip"])]
+        if index.has_networks:
+            # CIDR labels can match arbitrary endpoints, so discover the
+            # endpoints that actually exist in the window first. With only
+            # exact-IP labels the indexed join below is enough and we avoid
+            # scanning/distinct-ing every flow row in the window.
+            endpoints = conn.execute(
+                """
+                SELECT ip FROM (
+                    SELECT DISTINCT src_ip AS ip
+                      FROM flow_stats
+                     WHERE bucket_start >= ?
+                    UNION
+                    SELECT DISTINCT dst_ip AS ip
+                      FROM flow_stats
+                     WHERE bucket_start >= ?
+                )
+                """,
+                (cutoff, cutoff),
+            ).fetchall()
+            matched_ips = [row["ip"] for row in endpoints if lookup(row["ip"])]
+        else:
+            matched_ips = list(index.exact)
 
         if matched_ips:
             conn.execute("CREATE TEMP TABLE matched_ips(ip TEXT PRIMARY KEY)")
             conn.executemany(
-                "INSERT INTO matched_ips(ip) VALUES (?)",
-                [(ip,) for ip in matched_ips],
+                "INSERT OR IGNORE INTO matched_ips(ip) VALUES (?)",
+                ((ip,) for ip in matched_ips),
             )
             if bucket == "hour":
                 bucket_expr = "substr(bucket_start, 1, 13)"
